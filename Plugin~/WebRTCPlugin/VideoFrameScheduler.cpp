@@ -33,6 +33,7 @@ namespace webrtc
 
     void VideoFrameScheduler::Start(std::function<void()> callback)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         callback_ = callback;
         lastCaptureStartedTime_ = clock_->CurrentTime();
         StartRepeatingTask();
@@ -40,18 +41,22 @@ namespace webrtc
 
     void VideoFrameScheduler::Pause(bool pause)
     {
+        std::lock_guard<std::mutex> lock(mutex_);
         paused_ = pause;
-        if (!paused_)
-        {
-            StartRepeatingTask();
-        }
+        StartRepeatingTask();
     }
 
     void VideoFrameScheduler::OnFrameCaptured(const VideoFrame* frame) { }
 
-    void VideoFrameScheduler::SetMaxFramerateFps(int maxFramerate) { maxFramerate_ = maxFramerate; }
+    void VideoFrameScheduler::SetMaxFramerateFps(int maxFramerate)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        maxFramerate_ = maxFramerate;
+        // The task has ended if the framerate was zero.
+        StartRepeatingTask();
+    }
 
-    absl::optional<TimeDelta> VideoFrameScheduler::ScheduleNextFrame()
+    absl::optional<TimeDelta> VideoFrameScheduler::ScheduleNextFrame() const
     {
         if (paused_)
         {
@@ -63,7 +68,7 @@ namespace webrtc
             return absl::nullopt;
         }
 
-        if (maxFramerate_ == 0)
+        if (maxFramerate_ <= 0)
         {
             return absl::nullopt;
         }
@@ -74,32 +79,37 @@ namespace webrtc
         return target_capture_time - now;
     }
 
-    void VideoFrameScheduler::CaptureNextFrame()
-    {
-        lastCaptureStartedTime_ = clock_->CurrentTime();
-        callback_();
-    }
-
     void VideoFrameScheduler::StartRepeatingTask()
     {
-        RTC_DCHECK(!paused_);
-        RTC_DCHECK(!task_.Running());
+        if (running_)
+            return;
 
         auto firstDelay = ScheduleNextFrame();
-        RTC_DCHECK(firstDelay);
+        if (!firstDelay)
+            return;
 
-        task_ = RepeatingTaskHandle::DelayedStart(queue_, firstDelay.value(), [this]() {
-            if (paused_)
-            {
-                task_.Stop();
-                return TimeDelta::PlusInfinity();
-            }
-            CaptureNextFrame();
-            auto delay = ScheduleNextFrame();
-            if (delay.has_value())
-                return delay.value();
-            return TimeDelta::PlusInfinity();
-        });
+        running_ = true;
+        task_ = RepeatingTaskHandle::DelayedStart(queue_, *firstDelay, [this]() { return OnRepeatingTask(); });
+    }
+
+    TimeDelta VideoFrameScheduler::OnRepeatingTask()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (ScheduleNextFrame())
+        {
+            lastCaptureStartedTime_ = clock_->CurrentTime();
+            lock.unlock();
+            callback_();
+            lock.lock();
+        }
+
+        auto delay = ScheduleNextFrame();
+        if (delay)
+            return *delay;
+
+        // Returning infinity ends the task.
+        running_ = false;
+        return TimeDelta::PlusInfinity();
     }
 }
 }

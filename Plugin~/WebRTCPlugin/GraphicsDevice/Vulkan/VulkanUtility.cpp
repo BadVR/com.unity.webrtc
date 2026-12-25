@@ -101,6 +101,8 @@ namespace webrtc
         {
             RTC_LOG(LS_ERROR) << "Failed to find suitable memory type";
             vkDestroyImage(instance.device, unityVulkanImage->image, allocator);
+            // VulkanTexture2D destroys whatever is left in unityVulkanImage.
+            unityVulkanImage->image = VK_NULL_HANDLE;
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
@@ -132,6 +134,7 @@ namespace webrtc
                               << " allocationSize: " << allocInfo.allocationSize
                               << " memoryTypeIndex: " << allocInfo.memoryTypeIndex;
             vkDestroyImage(instance.device, unityVulkanImage->image, allocator);
+            unityVulkanImage->image = VK_NULL_HANDLE;
             return result;
         }
 

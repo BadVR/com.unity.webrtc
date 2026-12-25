@@ -43,45 +43,60 @@ namespace webrtc
 
     Context* ContextManager::GetContext(int uid) const
     {
-        auto it = s_instance->m_contexts.find(uid);
-        if (it != s_instance->m_contexts.end())
-        {
-            return it->second.get();
-        }
-        return nullptr;
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = m_contexts.find(uid);
+        return it == m_contexts.end() ? nullptr : it->second.get();
     }
 
     Context* ContextManager::CreateContext(int uid, ContextDependencies& dependencies)
     {
-        auto it = s_instance->m_contexts.find(uid);
-        if (it != s_instance->m_contexts.end())
+        if (GetContext(uid))
         {
             DebugLog("Using already created context with ID %d", uid);
             return nullptr;
         }
-        s_instance->m_contexts[uid] = std::make_unique<Context>(dependencies);
-        return s_instance->m_contexts[uid].get();
+        // Creating a context takes a while, so do it before taking the lock.
+        ContextPtr context = std::make_unique<Context>(dependencies);
+        std::lock_guard<std::mutex> lock(mutex);
+        return m_contexts.emplace(uid, std::move(context)).first->second.get();
     }
 
     void ContextManager::SetCurContext(Context* context) { curContext = context; }
 
     bool ContextManager::Exists(Context* context)
     {
-        for (auto it = s_instance->m_contexts.begin(); it != s_instance->m_contexts.end(); ++it)
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& pair : m_contexts)
         {
-            if (it->second.get() == context)
+            if (pair.second.get() == context)
                 return true;
         }
         return false;
     }
 
+    std::unique_lock<std::mutex> ContextManager::TryLock(Context* context)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& pair : m_contexts)
+        {
+            if (pair.second.get() == context)
+                return std::unique_lock<std::mutex>(context->mutex, std::try_to_lock);
+        }
+        return std::unique_lock<std::mutex>();
+    }
+
     void ContextManager::DestroyContext(int uid)
     {
-        auto it = s_instance->m_contexts.find(uid);
-        if (it != s_instance->m_contexts.end())
+        ContextPtr context;
         {
-            s_instance->m_contexts.erase(it);
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = m_contexts.find(uid);
+            if (it == m_contexts.end())
+                return;
+            context = std::move(it->second);
+            m_contexts.erase(it);
         }
+        // Render events cannot find the context any more. Its destructor waits for one that is still using it.
     }
 
     ContextManager::~ContextManager()
@@ -189,7 +204,7 @@ namespace webrtc
 
             m_peerConnectionFactory = nullptr;
             m_workerThread->BlockingCall([this]() { m_audioDevice = nullptr; });
-            m_mapClients.clear();
+            Clear(m_mapClients);
 
             {
                 decltype(m_mapRefPtr) remainingRefs;
@@ -201,9 +216,9 @@ namespace webrtc
                 }
                 // Release references before joining threads, outside the table lock.
             }
-            m_mapMediaStreamObserver.clear();
-            m_mapDataChannels.clear();
-            m_mapVideoRenderer.clear();
+            Clear(m_mapMediaStreamObserver);
+            Clear(m_mapDataChannels);
+            Clear(m_mapVideoRenderer);
 
             m_workerThread->Quit();
             m_workerThread.reset();
@@ -219,17 +234,19 @@ namespace webrtc
 
     void Context::RegisterMediaStreamObserver(webrtc::MediaStreamInterface* stream)
     {
-        m_mapMediaStreamObserver[stream] = std::make_unique<MediaStreamObserver>(stream);
+        Insert(m_mapMediaStreamObserver, stream, std::make_unique<MediaStreamObserver>(stream));
     }
 
     void Context::UnRegisterMediaStreamObserver(webrtc::MediaStreamInterface* stream)
     {
-        m_mapMediaStreamObserver.erase(stream);
+        Extract(m_mapMediaStreamObserver, stream);
     }
 
     MediaStreamObserver* Context::GetObserver(const webrtc::MediaStreamInterface* stream)
     {
-        return m_mapMediaStreamObserver[stream].get();
+        std::lock_guard<std::mutex> lock(m_mutexTables);
+        auto it = m_mapMediaStreamObserver.find(stream);
+        return it == m_mapMediaStreamObserver.end() ? nullptr : it->second.get();
     }
 
     rtc::scoped_refptr<UnityVideoTrackSource> Context::CreateVideoSource()
@@ -268,11 +285,11 @@ namespace webrtc
     {
         auto sink = std::make_unique<AudioTrackSinkAdapter>();
         AudioTrackSinkAdapter* ptr = sink.get();
-        m_mapAudioTrackAndSink.emplace(ptr, std::move(sink));
+        Insert(m_mapAudioTrackAndSink, ptr, std::move(sink));
         return ptr;
     }
 
-    void Context::DeleteAudioTrackSinkAdapter(AudioTrackSinkAdapter* sink) { m_mapAudioTrackAndSink.erase(sink); }
+    void Context::DeleteAudioTrackSinkAdapter(AudioTrackSinkAdapter* sink) { Extract(m_mapAudioTrackAndSink, sink); }
 
     void Context::AddStatsReport(const rtc::scoped_refptr<const webrtc::RTCStatsReport>& report)
     {
@@ -348,22 +365,17 @@ namespace webrtc
 
     void Context::AddDataChannel(rtc::scoped_refptr<DataChannelInterface> channel, PeerConnectionObject& pc)
     {
-        auto dataChannelObj = std::make_unique<DataChannelObject>(channel, pc);
-        m_mapDataChannels[channel.get()] = std::move(dataChannelObj);
+        Insert(m_mapDataChannels, channel.get(), std::make_unique<DataChannelObject>(channel, pc));
     }
 
     DataChannelObject* Context::GetDataChannelObject(const DataChannelInterface* channel)
     {
-        return m_mapDataChannels[channel].get();
+        std::lock_guard<std::mutex> lock(m_mutexTables);
+        auto it = m_mapDataChannels.find(channel);
+        return it == m_mapDataChannels.end() ? nullptr : it->second.get();
     }
 
-    void Context::DeleteDataChannel(DataChannelInterface* channel)
-    {
-        if (m_mapDataChannels.count(channel) > 0)
-        {
-            m_mapDataChannels.erase(channel);
-        }
-    }
+    void Context::DeleteDataChannel(DataChannelInterface* channel) { Extract(m_mapDataChannels, channel); }
 
     PeerConnectionObject* Context::CreatePeerConnection(const webrtc::PeerConnectionInterface::RTCConfiguration& config)
     {
@@ -377,11 +389,17 @@ namespace webrtc
         }
         obj->connection = result.MoveValue();
         PeerConnectionObject* ptr = obj.get();
-        m_mapClients[ptr] = std::move(obj);
+        Insert(m_mapClients, ptr, std::move(obj));
         return ptr;
     }
 
-    void Context::DeletePeerConnection(PeerConnectionObject* obj) { m_mapClients.erase(obj); }
+    void Context::DeletePeerConnection(PeerConnectionObject* obj)
+    {
+        // Look the pointer up before using it. It is stale if the context has deleted the object already.
+        std::unique_ptr<PeerConnectionObject> removed = Extract(m_mapClients, obj);
+        if (removed)
+            removed->Close();
+    }
 
     uint32_t Context::s_rendererId = 0;
     uint32_t Context::GenerateRendererId() { return s_rendererId++; }
@@ -390,16 +408,21 @@ namespace webrtc
     {
         auto rendererId = GenerateRendererId();
         auto renderer = std::make_shared<UnityVideoRenderer>(rendererId, callback, needFlipVertical);
-        m_mapVideoRenderer[rendererId] = renderer;
-        return m_mapVideoRenderer[rendererId].get();
+        UnityVideoRenderer* ptr = renderer.get();
+        Insert(m_mapVideoRenderer, rendererId, std::move(renderer));
+        return ptr;
     }
 
-    std::shared_ptr<UnityVideoRenderer> Context::GetVideoRenderer(uint32_t id) { return m_mapVideoRenderer[id]; }
+    std::shared_ptr<UnityVideoRenderer> Context::GetVideoRenderer(uint32_t id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutexTables);
+        auto it = m_mapVideoRenderer.find(id);
+        return it == m_mapVideoRenderer.end() ? nullptr : it->second;
+    }
 
     void Context::DeleteVideoRenderer(UnityVideoRenderer* renderer)
     {
-        m_mapVideoRenderer.erase(renderer->GetId());
-        renderer = nullptr;
+        Extract(m_mapVideoRenderer, renderer->GetId());
     }
 
     void Context::GetRtpSenderCapabilities(cricket::MediaType kind, RtpCapabilities* capabilities) const
