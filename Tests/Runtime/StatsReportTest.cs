@@ -1,6 +1,10 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace Unity.WebRTC.RuntimeTest
 {
@@ -10,6 +14,71 @@ namespace Unity.WebRTC.RuntimeTest
         public void ConstructorThrowsException()
         {
             Assert.That(() => new RTCStatsReport(IntPtr.Zero), Throws.ArgumentException);
+        }
+
+        [UnityTest]
+        [Timeout(5000)]
+        public IEnumerator DisposingReportDoesNotAffectOtherCall()
+        {
+            using (var peer = new RTCPeerConnection())
+            {
+                // Both calls get the same native report.
+                RTCStatsReportAsyncOperation op1 = peer.GetStats();
+                RTCStatsReportAsyncOperation op2 = peer.GetStats();
+                yield return op1;
+                yield return op2;
+
+                Assert.That(op2.Value, Is.Not.SameAs(op1.Value));
+                op1.Value.Dispose();
+                Assert.That(op2.Value.Stats, Is.Not.Empty);
+                foreach (RTCStats stats in op2.Value.Stats.Values)
+                    Assert.That(stats.Id, Is.Not.Empty);
+                op2.Value.Dispose();
+            }
+        }
+
+        [UnityTest]
+        [Timeout(5000)]
+        public IEnumerator DisposePeerConnectionBeforeResultArrives()
+        {
+            using (var peer = new RTCPeerConnection())
+            {
+                peer.GetStats();
+                // The result is delivered now, but it waits for the main thread.
+                System.Threading.Thread.Sleep(100);
+            }
+            yield return null;
+            yield return null;
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference TakeStats(RTCStatsReportAsyncOperation operation, List<RTCStats> stats)
+        {
+            stats.AddRange(operation.Value.Stats.Values);
+            return new WeakReference(operation.Value);
+        }
+
+        [UnityTest]
+        [Timeout(5000)]
+        public IEnumerator StatsKeepTheirReportAlive()
+        {
+            using (var peer = new RTCPeerConnection())
+            {
+                var stats = new List<RTCStats>();
+                RTCStatsReportAsyncOperation operation = peer.GetStats();
+                yield return operation;
+                WeakReference report = TakeStats(operation, stats);
+                operation = null;
+                yield return null;
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Assert.That(report.IsAlive, Is.True);
+                Assert.That(stats, Is.Not.Empty);
+                foreach (RTCStats stat in stats)
+                    Assert.That(stat.Id, Is.Not.Empty);
+            }
         }
     }
 

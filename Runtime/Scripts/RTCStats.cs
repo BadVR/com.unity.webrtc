@@ -212,6 +212,8 @@ namespace Unity.WebRTC
     public class RTCStats
     {
         private IntPtr self;
+        // The values are read from memory of the native report, so keep the report alive.
+        internal RTCStatsReport m_report;
         internal Dictionary<string, RTCStatsMember> m_members;
         internal Dictionary<string, object> m_dict;
 
@@ -1702,6 +1704,8 @@ namespace Unity.WebRTC
     public class RTCStatsReport : IDisposable
     {
         private IntPtr self;
+        // The context that holds the native report.
+        private readonly Context m_context;
         private readonly Dictionary<string, RTCStats> m_dictStats;
 
         private bool disposed;
@@ -1709,8 +1713,9 @@ namespace Unity.WebRTC
         internal RTCStatsReport(IntPtr ptr)
         {
             self = ptr;
+            m_context = WebRTC.Context;
             IntPtr ptrStatsTypeArray = IntPtr.Zero;
-            IntPtr ptrStatsArray = WebRTC.Context.GetStatsList(self, out ulong length, ref ptrStatsTypeArray);
+            IntPtr ptrStatsArray = m_context.GetStatsList(self, out ulong length, ref ptrStatsTypeArray);
             if (ptrStatsArray == IntPtr.Zero)
                 throw new ArgumentException("Invalid pointer.", "ptr");
 
@@ -1726,10 +1731,9 @@ namespace Unity.WebRTC
                 {
                     continue;
                 }
+                stats.m_report = this;
                 m_dictStats[stats.Id] = stats;
             }
-
-            WebRTC.Table.Add(self, this);
         }
 
         /// <summary>
@@ -1750,12 +1754,10 @@ namespace Unity.WebRTC
                 return;
             }
 
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Context.DeleteStatsReport(self);
-                WebRTC.Table.Remove(self);
-                self = IntPtr.Zero;
-            }
+            // The report is gone already when its context has been disposed.
+            if (self != IntPtr.Zero && m_context == WebRTC.Context)
+                m_context.DeleteStatsReport(self);
+            self = IntPtr.Zero;
 
             this.disposed = true;
             GC.SuppressFinalize(this);
