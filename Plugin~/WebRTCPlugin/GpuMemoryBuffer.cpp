@@ -24,18 +24,16 @@ namespace webrtc
     {
         uint32_t width = static_cast<uint32_t>(size.width());
         uint32_t height = static_cast<uint32_t>(size.height());
-        texture_.reset(device_->CreateDefaultTextureV(width, height, format));
         textureCpuRead_.reset(device_->CreateCPUReadTextureV(width, height, format));
 
-// todo(kazuki): need to refactor
-#if CUDA_PLATFORM
-        if (device_->IsCudaSupport())
+        if (UsesCuda())
         {
+            texture_.reset(device_->CreateDefaultTextureV(width, height, format));
             // IGraphicsDevice::Map method is too heavy and stop the graphics process,
             // so must not call this method on the worker thread instead of the render thread.
-            handle_ = device_->Map(texture_.get());
+            if (texture_)
+                handle_ = device_->Map(texture_.get());
         }
-#endif
     }
 
     GpuMemoryBufferFromUnity::~GpuMemoryBufferFromUnity()
@@ -46,9 +44,18 @@ namespace webrtc
         textureCpuRead_ = nullptr;
     }
 
+    bool GpuMemoryBufferFromUnity::UsesCuda() const
+    {
+#if CUDA_PLATFORM
+        return device_->IsCudaSupport();
+#else
+        return false;
+#endif
+    }
+
     bool GpuMemoryBufferFromUnity::ResetSync()
     {
-        if (!device_->ResetSync(texture_.get()))
+        if (texture_ && !device_->ResetSync(texture_.get()))
         {
             RTC_LOG(LS_INFO) << "ResetSync failed.";
             return false;
@@ -65,9 +72,9 @@ namespace webrtc
     {
         // One texture cannot map CUDA memory and CPU memory simultaneously.
         // Believe there is still room for improvement.
-        if (!device_->CopyResourceFromNativeV(texture_.get(), ptr))
+        if (UsesCuda() && (!texture_ || !device_->CopyResourceFromNativeV(texture_.get(), ptr)))
             return false;
-        if (!device_->CopyResourceFromNativeV(textureCpuRead_.get(), ptr))
+        if (!textureCpuRead_ || !device_->CopyResourceFromNativeV(textureCpuRead_.get(), ptr))
             return false;
         return true;
     }
@@ -90,6 +97,8 @@ namespace webrtc
     const GpuMemoryBufferHandle* GpuMemoryBufferFromUnity::handle() const
     {
         using namespace std::chrono_literals;
+        if (!handle_)
+            return nullptr;
         if (!device_->WaitSync(texture_.get()))
         {
             RTC_LOG(LS_INFO) << "WaitSync failed.";
