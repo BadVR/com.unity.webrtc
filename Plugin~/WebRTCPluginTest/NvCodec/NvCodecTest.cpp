@@ -161,6 +161,17 @@ namespace webrtc
         EXPECT_EQ(WEBRTC_VIDEO_CODEC_UNINITIALIZED, encoder_->Encode(NextInputFrame(), nullptr));
     }
 
+    TEST_P(NvCodecTest, InitEncodeWithPartialMacroblocks)
+    {
+        // The size covers 121 x 69 macroblocks, which needs level 4.2. Level 4 would allow that number of pixels.
+        codecSettings_.width = 1922;
+        codecSettings_.height = 1090;
+        codecSettings_.maxFramerate = 30;
+
+        EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK, encoder_->Release());
+        EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK, encoder_->InitEncode(&codecSettings_, kSettings()));
+    }
+
     TEST_P(NvCodecTest, EncodeOnWorkerThread)
     {
         EXPECT_EQ(WEBRTC_VIDEO_CODEC_OK, encoder_->Release());

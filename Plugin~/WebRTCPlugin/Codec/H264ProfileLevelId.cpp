@@ -38,20 +38,27 @@ namespace webrtc
         { 2073600, 36864, 240000, H264Level::kLevel5_2 },
     };
 
-    static const int kPixelsPerMacroblock = 16 * 16;
+    static const int kMacroblockSize = 16;
     static const int kUnitMaxBRWithNAL = 1200;
 
-    absl::optional<webrtc::H264Level> H264SupportedLevel(int maxFramePixelCount, int maxFramerate, int maxBitrate)
+    // The encoder codes whole macroblocks: it rounds the width and the height up.
+    static int MacroblockCount(int width, int height)
     {
-        if (maxFramePixelCount <= 0 || maxFramerate <= 0 || maxBitrate <= 0)
+        return ((width + kMacroblockSize - 1) / kMacroblockSize) * ((height + kMacroblockSize - 1) / kMacroblockSize);
+    }
+
+    absl::optional<webrtc::H264Level> H264SupportedLevel(int width, int height, int maxFramerate, int maxBitrate)
+    {
+        if (width <= 0 || height <= 0 || maxFramerate <= 0 || maxBitrate <= 0)
             return absl::nullopt;
+
+        const int macroblocks = MacroblockCount(width, height);
 
         for (size_t i = 0; i < arraysize(kLevelConstraints); i++)
         {
             const LevelConstraint& level_constraint = kLevelConstraints[i];
-            if (level_constraint.max_macroblock_frame_size * kPixelsPerMacroblock >= maxFramePixelCount &&
-                level_constraint.max_macroblocks_per_second >=
-                    maxFramerate * maxFramePixelCount / kPixelsPerMacroblock &&
+            if (level_constraint.max_macroblock_frame_size >= macroblocks &&
+                level_constraint.max_macroblocks_per_second >= maxFramerate * macroblocks &&
                 level_constraint.max_video_bitrate * kUnitMaxBRWithNAL >= maxBitrate)
             {
                 return level_constraint.level;
@@ -62,14 +69,14 @@ namespace webrtc
         return absl::nullopt;
     }
 
-    int SupportedMaxFramerate(H264Level level, int maxFramePixelCount)
+    int SupportedMaxFramerate(H264Level level, int width, int height)
     {
         for (size_t i = 0; i < arraysize(kLevelConstraints); i++)
         {
             const LevelConstraint& level_constraint = kLevelConstraints[i];
             if (level_constraint.level == level)
             {
-                return level_constraint.max_macroblocks_per_second * kPixelsPerMacroblock / maxFramePixelCount;
+                return level_constraint.max_macroblocks_per_second / MacroblockCount(width, height);
             }
         }
 
