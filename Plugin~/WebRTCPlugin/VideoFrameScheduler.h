@@ -1,5 +1,7 @@
 #pragma once
 
+#include <mutex>
+
 #include <rtc_base/task_utils/repeating_task.h>
 
 #include "VideoFrame.h"
@@ -33,14 +35,19 @@ namespace webrtc
         virtual void SetMaxFramerateFps(int maxFramerate);
 
     private:
-        absl::optional<TimeDelta> ScheduleNextFrame();
-        void CaptureNextFrame();
+        // The caller must hold mutex_ when calling these two functions.
+        absl::optional<TimeDelta> ScheduleNextFrame() const;
         void StartRepeatingTask();
-        void StopTask();
+        TimeDelta OnRepeatingTask();
 
+        // Guards the members below. The main thread, the render thread and the task queue use them.
+        std::mutex mutex_;
         std::function<void()> callback_;
         bool paused_ = false;
         int maxFramerate_;
+        // Whether a repeating task exists. It ends itself, up to one frame after Pause(true) was called, so it may
+        // still exist when Pause(false) is called.
+        bool running_ = false;
         RepeatingTaskHandle task_;
         TaskQueueBase* queue_;
         Timestamp lastCaptureStartedTime_;

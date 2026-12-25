@@ -75,12 +75,27 @@ namespace webrtc
         int32_t Release() override { return encoder_->Release(); }
         int32_t Encode(const VideoFrame& frame, const std::vector<VideoFrameType>* frame_types) override
         {
-            // GPU readback can time out. Do not submit a missing I420 buffer to the encoder.
-            rtc::scoped_refptr<VideoFrameBuffer> buffer = frame.video_frame_buffer();
-            if (buffer && buffer->type() == VideoFrameBuffer::Type::kI420 && !buffer->GetI420())
+            // GPU readback can time out. Skip the frame instead of reporting an error, because libwebrtc answers any
+            // encoder error by giving up on the negotiated codec and moving on to the next one.
+            if (!IsReadable(frame.video_frame_buffer()))
             {
                 RTC_LOG(LS_WARNING) << "Converting GPU frame to I420 failed. Dropping frame.";
-                return WEBRTC_VIDEO_CODEC_ERROR;
+                // libwebrtc forgets a key frame request once Encode succeeds, so keep it for the next frame.
+                if (frame_types &&
+                    std::find(frame_types->begin(), frame_types->end(), VideoFrameType::kVideoFrameKey) !=
+                        frame_types->end())
+                    keyFramePending_ = true;
+                return WEBRTC_VIDEO_CODEC_OK;
+            }
+
+            std::vector<VideoFrameType> keyFrameTypes;
+            if (keyFramePending_)
+            {
+                // One entry per simulcast layer. An empty list would lose the request again.
+                const size_t layers = frame_types ? frame_types->size() : 1;
+                keyFrameTypes.assign(std::max<size_t>(layers, 1), VideoFrameType::kVideoFrameKey);
+                frame_types = &keyFrameTypes;
+                keyFramePending_ = false;
             }
 
             int32_t result;
@@ -105,7 +120,22 @@ namespace webrtc
         EncoderInfo GetEncoderInfo() const override { return encoder_->GetEncoderInfo(); }
 
     private:
+        // Returns false if the encoder needs the pixels on the CPU and the GPU has not delivered them.
+        bool IsReadable(const rtc::scoped_refptr<VideoFrameBuffer>& buffer) const
+        {
+            if (!buffer)
+                return true;
+            // The converted buffer is cached, so the encoder does not convert it again.
+            if (buffer->type() == VideoFrameBuffer::Type::kI420)
+                return buffer->GetI420() != nullptr;
+            // Hardware encoders read native buffers on the GPU.
+            if (buffer->type() == VideoFrameBuffer::Type::kNative && !encoder_->GetEncoderInfo().supports_native_handle)
+                return buffer->ToI420() != nullptr;
+            return true;
+        }
+
         std::unique_ptr<VideoEncoder> encoder_;
+        bool keyFramePending_ = false;
         ProfilerMarkerFactory* profiler_;
         const UnityProfilerMarkerDesc* marker_;
         std::unique_ptr<const ScopedProfilerThread> profilerThread_;
@@ -152,6 +182,8 @@ namespace webrtc
         const SdpVideoFormat& format, absl::optional<std::string> scalability_mode) const
     {
         VideoEncoderFactory* factory = FindCodecFactory(factories_, format);
+        if (!factory)
+            return CodecSupport();
         RTC_DCHECK(format.IsCodecInList(factory->GetSupportedFormats()));
         return factory->QueryCodecSupport(format, scalability_mode);
     }
@@ -160,9 +192,12 @@ namespace webrtc
     UnityVideoEncoderFactory::CreateVideoEncoder(const webrtc::SdpVideoFormat& format)
     {
         VideoEncoderFactory* factory = FindCodecFactory(factories_, format);
-        auto encoder = factory->CreateVideoEncoder(format);
+        auto encoder = factory ? factory->CreateVideoEncoder(format) : nullptr;
         if (!encoder)
+        {
+            RTC_LOG(LS_ERROR) << "Failed to create an encoder for " << format.ToString();
             return nullptr;
+        }
 
         // Keep the readback guard active even when Unity profiling is unavailable.
         return std::make_unique<UnityVideoEncoder>(std::move(encoder), profiler_);

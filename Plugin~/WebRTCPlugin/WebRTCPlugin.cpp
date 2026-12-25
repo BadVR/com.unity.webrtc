@@ -56,32 +56,36 @@ namespace webrtc
         return dst;
     }
 
-    std::tuple<cricket::MediaType, std::string> ConvertMimeType(const std::string& mimeType)
+    // Splits a MIME type such as "video/VP8". Returns false if it is not an audio or video type.
+    bool ConvertMimeType(const std::string& mimeType, cricket::MediaType* mediaType, std::string* name)
     {
         const std::vector<std::string> vec = Split(mimeType, "/");
-        const std::string kind = vec[0];
-        const std::string name = vec[1];
-        cricket::MediaType mediaType;
-        if (kind == "video")
-        {
-            mediaType = cricket::MEDIA_TYPE_VIDEO;
-        }
-        else if (kind == "audio")
-        {
-            mediaType = cricket::MEDIA_TYPE_AUDIO;
-        }
-        return std::make_tuple(mediaType, name);
+        if (vec.size() != 2 || vec[1].empty())
+            return false;
+        if (vec[0] == "video")
+            *mediaType = cricket::MEDIA_TYPE_VIDEO;
+        else if (vec[0] == "audio")
+            *mediaType = cricket::MEDIA_TYPE_AUDIO;
+        else
+            return false;
+        *name = vec[1];
+        return true;
     }
 
     std::map<std::string, std::string> ConvertSdp(const std::string& src)
     {
         std::map<std::string, std::string> map;
-        std::vector<std::string> vec = Split(src, ";");
-
-        for (const auto& str : vec)
+        for (const auto& str : Split(src, ";"))
         {
-            std::vector<std::string> pair = Split(str, "=");
-            map.emplace(pair[0], pair[1]);
+            if (str.empty())
+                continue;
+            // Only the first "=" separates name and value, a value can contain more of them. libwebrtc stores a
+            // parameter without a name under an empty key.
+            const size_t pos = str.find('=');
+            if (pos == std::string::npos)
+                map.emplace("", str);
+            else
+                map.emplace(str.substr(0, pos), str.substr(pos + 1));
         }
         return map;
     }
@@ -352,13 +356,15 @@ extern "C"
     UNITY_INTERFACE_EXPORT void MediaStreamRegisterOnAddTrack(
         Context* context, MediaStreamInterface* stream, DelegateMediaStreamOnAddTrack callback)
     {
-        context->GetObserver(stream)->RegisterOnAddTrack(callback);
+        if (auto observer = context->GetObserver(stream))
+            observer->RegisterOnAddTrack(callback);
     }
 
     UNITY_INTERFACE_EXPORT void MediaStreamRegisterOnRemoveTrack(
         Context* context, MediaStreamInterface* stream, DelegateMediaStreamOnRemoveTrack callback)
     {
-        context->GetObserver(stream)->RegisterOnRemoveTrack(callback);
+        if (auto observer = context->GetObserver(stream))
+            observer->RegisterOnRemoveTrack(callback);
     }
 
     UNITY_INTERFACE_EXPORT VideoTrackInterface** MediaStreamGetVideoTracks(MediaStreamInterface* stream, size_t* length)
@@ -417,7 +423,7 @@ extern "C"
         return context->CreateVideoRenderer(callback, needFlipVertical);
     }
 
-    UNITY_INTERFACE_EXPORT uint32_t GetVideoRendererId(UnityVideoRenderer* sink) { return sink->GetId(); }
+    UNITY_INTERFACE_EXPORT uint32_t GetVideoRendererId(UnityVideoRenderer* sink) { return sink ? sink->GetId() : 0; }
 
     UNITY_INTERFACE_EXPORT void DeleteVideoRenderer(Context* context, UnityVideoRenderer* sink)
     {
@@ -489,7 +495,6 @@ extern "C"
 
     UNITY_INTERFACE_EXPORT void ContextDeletePeerConnection(Context* context, PeerConnectionObject* obj)
     {
-        obj->Close();
         context->DeletePeerConnection(obj);
     }
 
@@ -1152,11 +1157,15 @@ extern "C"
         std::vector<RtpCodecCapability> _codecs(length);
         for (size_t i = 0; i < length; i++)
         {
-            std::string mimeType = ConvertString(codecs[i].mimeType);
-            std::tie(_codecs[i].kind, _codecs[i].name) = ConvertMimeType(mimeType);
+            const std::string mimeType = codecs[i].mimeType ? codecs[i].mimeType : "";
+            if (!ConvertMimeType(mimeType, &_codecs[i].kind, &_codecs[i].name))
+            {
+                RTC_LOG(LS_ERROR) << "Invalid codec MIME type: " << mimeType;
+                return RTCErrorType::INVALID_PARAMETER;
+            }
             _codecs[i].clock_rate = ConvertOptional(codecs[i].clockRate);
             _codecs[i].num_channels = ConvertOptional(codecs[i].channels);
-            _codecs[i].parameters = ConvertSdp(codecs[i].sdpFmtpLine);
+            _codecs[i].parameters = ConvertSdp(codecs[i].sdpFmtpLine ? codecs[i].sdpFmtpLine : "");
         }
         auto error = transceiver->SetCodecPreferences(_codecs);
         if (error.type() != RTCErrorType::NONE)
@@ -1454,25 +1463,29 @@ extern "C"
     UNITY_INTERFACE_EXPORT void
     DataChannelRegisterOnMessage(Context* context, DataChannelInterface* channel, DelegateOnMessage callback)
     {
-        context->GetDataChannelObject(channel)->RegisterOnMessage(callback);
+        if (auto object = context->GetDataChannelObject(channel))
+            object->RegisterOnMessage(callback);
     }
 
     UNITY_INTERFACE_EXPORT void
     DataChannelRegisterOnOpen(Context* context, DataChannelInterface* channel, DelegateOnOpen callback)
     {
-        context->GetDataChannelObject(channel)->RegisterOnOpen(callback);
+        if (auto object = context->GetDataChannelObject(channel))
+            object->RegisterOnOpen(callback);
     }
 
     UNITY_INTERFACE_EXPORT void
     DataChannelRegisterOnClose(Context* context, DataChannelInterface* channel, DelegateOnClose callback)
     {
-        context->GetDataChannelObject(channel)->RegisterOnClose(callback);
+        if (auto object = context->GetDataChannelObject(channel))
+            object->RegisterOnClose(callback);
     }
 
     UNITY_INTERFACE_EXPORT void
     DataChannelRegisterOnError(Context* context, DataChannelInterface* channel, DelegateOnError callback)
     {
-        context->GetDataChannelObject(channel)->RegisterOnError(callback);
+        if (auto object = context->GetDataChannelObject(channel))
+            object->RegisterOnError(callback);
     }
 
     UNITY_INTERFACE_EXPORT void SetCurrentContext(Context* context)
@@ -1582,8 +1595,9 @@ extern "C"
 
     UNITY_INTERFACE_EXPORT void SetGraphicsSyncTimeout(uint64_t nSecTimeout)
     {
-        auto graphicsDevice = Plugin::GraphicsDevice();
-        graphicsDevice->SetSyncTimeout(std::chrono::nanoseconds(nSecTimeout));
+        // There is no graphics device in headless mode or on an unsupported graphics API.
+        if (auto graphicsDevice = Plugin::GraphicsDevice())
+            graphicsDevice->SetSyncTimeout(std::chrono::nanoseconds(nSecTimeout));
     }
 #pragma clang diagnostic pop
 }

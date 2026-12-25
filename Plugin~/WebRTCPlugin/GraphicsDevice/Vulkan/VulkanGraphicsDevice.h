@@ -59,6 +59,7 @@ namespace webrtc
         std::unique_ptr<GpuMemoryBufferHandle> Map(ITexture2D* texture) override;
         bool WaitSync(const ITexture2D* texture) override;
         bool ResetSync(const ITexture2D* texture) override;
+        bool IsSynced(const ITexture2D* texture) override;
         bool WaitIdleForTest() override;
         bool UpdateState() override;
         rtc::scoped_refptr<I420Buffer> ConvertRGBToI420(ITexture2D* tex) override;

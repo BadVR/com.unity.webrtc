@@ -19,7 +19,6 @@ namespace webrtc
         bool is_screencast, absl::optional<bool> needs_denoising, TaskQueueFactory* taskQueueFactory)
         : AdaptedVideoTrackSource(/*required_alignment=*/1)
         , is_screencast_(is_screencast)
-        , frame_(nullptr)
         , syncApplicationFramerate_(true)
     {
         taskQueue_ = std::make_unique<rtc::TaskQueue>(
@@ -63,24 +62,38 @@ namespace webrtc
         CaptureVideoFrame();
     }
 
+    bool UnityVideoTrackSource::DropOutdatedFrames()
+    {
+        for (auto it = pendingFrames_.end(); it != pendingFrames_.begin();)
+        {
+            --it;
+            if (!(*it)->HasGpuMemoryBuffer() || (*it)->GetGpuMemoryBuffer()->IsReady())
+            {
+                pendingFrames_.erase(pendingFrames_.begin(), it);
+                return true;
+            }
+        }
+        return false;
+    }
+
     void UnityVideoTrackSource::CaptureVideoFrame()
     {
-        if (!frame_)
+        if (!DropOutdatedFrames())
             return;
 
-        const int orig_width = frame_->size().width();
-        const int orig_height = frame_->size().height();
+        rtc::scoped_refptr<VideoFrame> frame = std::move(pendingFrames_.front());
+        pendingFrames_.pop_front();
+
+        const int orig_width = frame->size().width();
+        const int orig_height = frame->size().height();
         const int64_t now_us = rtc::TimeMicros();
         FrameAdaptationParams frame_adaptation_params = ComputeAdaptationParams(orig_width, orig_height, now_us);
         if (frame_adaptation_params.should_drop_frame)
-        {
-            frame_ = nullptr;
             return;
-        }
 
-        const webrtc::TimeDelta timestamp = frame_->timestamp();
+        const webrtc::TimeDelta timestamp = frame->timestamp();
         rtc::scoped_refptr<VideoFrameAdapter> frame_adapter(
-            new rtc::RefCountedObject<VideoFrameAdapter>(std::move(frame_)));
+            new rtc::RefCountedObject<VideoFrameAdapter>(std::move(frame)));
 
         ::webrtc::VideoFrame::Builder builder = ::webrtc::VideoFrame::Builder()
                                                     .set_video_frame_buffer(std::move(frame_adapter))
@@ -100,11 +113,34 @@ namespace webrtc
     {
         SendFeedback();
 
+        if (!frame)
+            return;
+
         const std::unique_lock<std::mutex> lock(mutex_);
-        frame_ = frame;
+        DropOutdatedFrames();
+        // If the GPU falls behind, replace the newest frame. The oldest one finishes first: dropping that one instead
+        // could go on forever without any frame being sent.
+        if (pendingFrames_.size() >= kMaxPendingFrames)
+            pendingFrames_.pop_back();
+        pendingFrames_.push_back(std::move(frame));
 
         if (syncApplicationFramerate_)
             CaptureVideoFrame();
+    }
+
+    bool UnityVideoTrackSource::SendPendingFrame()
+    {
+        const std::unique_lock<std::mutex> lock(mutex_);
+        // The scheduler sends the frames if the framerate is not synchronized.
+        if (syncApplicationFramerate_)
+            CaptureVideoFrame();
+        return !pendingFrames_.empty();
+    }
+
+    void UnityVideoTrackSource::DropPendingFrames()
+    {
+        const std::unique_lock<std::mutex> lock(mutex_);
+        pendingFrames_.clear();
     }
 
     void UnityVideoTrackSource::SetSyncApplicationFramerate(bool value)
