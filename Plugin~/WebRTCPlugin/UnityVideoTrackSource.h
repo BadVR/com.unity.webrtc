@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <mutex>
 
 #include <absl/types/optional.h>
@@ -47,6 +48,10 @@ namespace webrtc
         absl::optional<bool> needs_denoising() const override;
         bool syncApplicationFramerate() const { return syncApplicationFramerate_; };
         void OnFrameCaptured(rtc::scoped_refptr<VideoFrame> frame);
+        // Sends the newest captured frame if the GPU has finished it in the meantime. Returns true if there are still
+        // frames waiting, so that this function should be called again.
+        bool SendPendingFrame();
+        void DropPendingFrames();
         void SetSyncApplicationFramerate(bool value);
         using VideoTrackSourceInterface::AddOrUpdateSink;
         using VideoTrackSourceInterface::RemoveSink;
@@ -57,6 +62,9 @@ namespace webrtc
     private:
         void OnUpdateVideoFrame();
         void CaptureVideoFrame();
+        // Drops the frames that are older than the newest one that the GPU has finished. Returns true if there is such
+        // a frame. It is the first one in pendingFrames_ then.
+        bool DropOutdatedFrames();
         void SendFeedback();
         FrameAdaptationParams ComputeAdaptationParams(int width, int height, int64_t time_us);
 
@@ -79,9 +87,13 @@ namespace webrtc
         const absl::optional<bool> needs_denoising_;
         std::mutex mutex_;
 
+        // Captured frames, oldest first. An encoder that gets a frame before the GPU has finished it waits for the
+        // render thread, which may in turn be waiting for the encoder, so a frame is only sent after that.
+        static constexpr size_t kMaxPendingFrames = 3;
+        std::deque<rtc::scoped_refptr<unity::webrtc::VideoFrame>> pendingFrames_;
+
         std::unique_ptr<rtc::TaskQueue> taskQueue_;
         std::unique_ptr<VideoFrameScheduler> scheduler_;
-        rtc::scoped_refptr<unity::webrtc::VideoFrame> frame_;
         // Set by the main thread, read by the render thread.
         std::atomic<bool> syncApplicationFramerate_;
     };

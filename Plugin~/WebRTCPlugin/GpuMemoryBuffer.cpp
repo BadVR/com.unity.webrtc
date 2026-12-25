@@ -94,6 +94,13 @@ namespace webrtc
         return device_->ConvertRGBToI420(textureCpuRead_.get());
     }
 
+    bool GpuMemoryBufferFromUnity::IsReady() const
+    {
+        if (texture_ && !device_->IsSynced(texture_.get()))
+            return false;
+        return !textureCpuRead_ || device_->IsSynced(textureCpuRead_.get());
+    }
+
     const GpuMemoryBufferHandle* GpuMemoryBufferFromUnity::handle() const
     {
         using namespace std::chrono_literals;

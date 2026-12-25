@@ -1,6 +1,8 @@
 #include "pch.h"
 
+#include <algorithm>
 #include <atomic>
+#include <vector>
 
 #include "Context.h"
 #include "GpuMemoryBufferPool.h"
@@ -33,13 +35,31 @@ namespace webrtc
     static std::map<const uint32_t, std::shared_ptr<UnityVideoRenderer>> s_mapVideoRenderer;
     static std::unique_ptr<Clock> s_clock;
 
-    static const size_t kLimitBufferCount = 20;
+    // Enough for 8 video sources, each with one frame that is being encoded and
+    // UnityVideoTrackSource::kMaxPendingFrames frames that wait for the GPU.
+    static const size_t kLimitBufferCount = 32;
     static constexpr TimeDelta kStaleFrameLimit = TimeDelta::Seconds(10);
     static const UnityProfilerMarkerDesc* s_MarkerEncode = nullptr;
     static const UnityProfilerMarkerDesc* s_MarkerDecode = nullptr;
     static std::unique_ptr<IGraphicsDevice> s_gfxDevice;
     static std::unique_ptr<GpuMemoryBufferPool> s_bufferPool;
     static int s_batchUpdateEventID = 0;
+    // Sources with frames that wait for the GPU. The render thread uses this list. The sources may be deleted at any
+    // time, so look them up in the context first.
+    static std::vector<UnityVideoTrackSource*> s_waitingSources;
+
+    // Returns the buffers of all waiting frames to the pool. The caller must have locked the context.
+    static void DropPendingFrames(Context* context)
+    {
+        for (UnityVideoTrackSource* source : s_waitingSources)
+        {
+            // Keeps the source alive during the call.
+            auto sourceRef = context->GetRefPtr(source);
+            if (sourceRef)
+                source->DropPendingFrames();
+        }
+        s_waitingSources.clear();
+    }
 
     IGraphicsDevice* Plugin::GraphicsDevice() { return s_gfxDevice.get(); }
 
@@ -123,6 +143,14 @@ static void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType ev
     }
     case kUnityGfxDeviceEventShutdown:
     {
+        Context* context = s_context;
+        if (context)
+        {
+            std::unique_lock<std::mutex> lock = ContextManager::GetInstance()->TryLock(context);
+            if (lock.owns_lock())
+                DropPendingFrames(context);
+        }
+
         // Release buffers before graphics device because buffers depends on the device.
         s_bufferPool = nullptr;
 
@@ -267,6 +295,7 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
     if (!batchData || !batchData->tracks)
     {
         // Release all buffers.
+        DropPendingFrames(context);
         if (s_bufferPool)
             s_bufferPool->ReleaseStaleBuffers(Timestamp::PlusInfinity(), kStaleFrameLimit);
         return;
@@ -280,6 +309,18 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
 
     if (!device->UpdateState())
         return;
+
+    // The GPU may have finished some frames of earlier batches. Send them here rather than when the source captures its
+    // next frame: a source that is not updated any more would never send its last ones.
+    s_waitingSources.erase(
+        std::remove_if(
+            s_waitingSources.begin(),
+            s_waitingSources.end(),
+            [context](UnityVideoTrackSource* source) {
+                auto sourceRef = context->GetRefPtr(source);
+                return !sourceRef || !source->SendPendingFrame();
+            }),
+        s_waitingSources.end());
 
     for (int i = 0; i < batchData->tracksCount; i++)
     {
@@ -322,7 +363,11 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
             // The pool returns nullptr when all of its buffers are in use: skip this frame.
             auto frame = s_bufferPool->CreateFrame(ptr.get(), size, trackData->format, timestamp);
             if (frame)
+            {
                 source->OnFrameCaptured(std::move(frame));
+                if (std::find(s_waitingSources.begin(), s_waitingSources.end(), source) == s_waitingSources.end())
+                    s_waitingSources.push_back(source);
+            }
         }
 #if 0
         else if (trackData->action == VideoStreamTrackAction::Decode)

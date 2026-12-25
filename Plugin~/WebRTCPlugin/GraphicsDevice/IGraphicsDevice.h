@@ -51,6 +51,8 @@ namespace webrtc
         virtual std::unique_ptr<GpuMemoryBufferHandle> Map(ITexture2D* texture) = 0;
         virtual bool WaitSync(const ITexture2D* texture) { return true; }
         virtual bool ResetSync(const ITexture2D* texture) { return true; }
+        // Returns false while WaitSync cannot succeed before the render thread calls UpdateState again. Never waits.
+        virtual bool IsSynced(const ITexture2D* texture) { return true; }
         virtual void SetSyncTimeout(std::chrono::nanoseconds nsTimeout) { m_syncTimeout = nsTimeout; }
         virtual std::chrono::nanoseconds GetSyncTimeout() const { return m_syncTimeout; }
         virtual bool WaitIdleForTest() { return true; }

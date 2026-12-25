@@ -475,14 +475,12 @@ namespace webrtc
 
     bool VulkanGraphicsDevice::UpdateState()
     {
-        if (m_unityVulkan)
+        std::lock_guard<std::mutex> lock(m_LastStateMtx);
+        if (m_unityVulkan &&
+            m_unityVulkan->CommandRecordingState(&m_LastState, kUnityVulkanGraphicsQueueAccess_DontCare))
         {
-            std::unique_lock<std::mutex> lock(m_LastStateMtx);
-            if (m_unityVulkan->CommandRecordingState(&m_LastState, kUnityVulkanGraphicsQueueAccess_DontCare))
-            {
-                m_LastStateCond.notify_all();
-                return true;
-            }
+            m_LastStateCond.notify_all();
+            return true;
         }
         m_LastState = {};
         return false;
@@ -508,6 +506,16 @@ namespace webrtc
         const VulkanTexture2D* vulkanTexture = static_cast<const VulkanTexture2D*>(texture);
         vulkanTexture->ResetFrameNumber();
         return true;
+    }
+
+    bool VulkanGraphicsDevice::IsSynced(const ITexture2D* texture)
+    {
+        if (!m_unityVulkan)
+            return true;
+
+        const VulkanTexture2D* vulkanTexture = static_cast<const VulkanTexture2D*>(texture);
+        std::lock_guard<std::mutex> lock(m_LastStateMtx);
+        return vulkanTexture->currentFrameNumber <= m_LastState.safeFrameNumber;
     }
 
 } // end namespace webrtc
