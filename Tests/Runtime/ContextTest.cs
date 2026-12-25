@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace Unity.WebRTC.RuntimeTest
 {
@@ -27,18 +29,15 @@ namespace Unity.WebRTC.RuntimeTest
             UnityEngine.Debug.unityLogger.Log(logType, str);
         }
 
-        [OneTimeSetUp]
-        public void OneTimeSetUp()
+        [UnitySetUp]
+        public IEnumerator SetUp()
         {
-            // Objects leaked by earlier fixtures are disposed by their finalizers, and native errors they cause
-            // would be reported through this fixture's logger as exceptions. Finalize them before registering it.
+            // Objects leaked by earlier tests are disposed on the main thread after their finalizers have run, and
+            // native errors they cause would be reported through this fixture's logger as exceptions. Let that
+            // happen before registering it.
             GC.Collect();
             GC.WaitForPendingFinalizers();
-        }
-
-        [SetUp]
-        public void SetUp()
-        {
+            yield return null;
             NativeMethods.RegisterDebugLog(DebugLog, true, NativeLoggingSeverity.Verbose);
         }
 

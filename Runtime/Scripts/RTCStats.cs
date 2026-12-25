@@ -1741,7 +1741,7 @@ namespace Unity.WebRTC
         /// </summary>
         ~RTCStatsReport()
         {
-            this.Dispose();
+            WebRTC.DisposeOnMainThread(this);
         }
 
         /// <summary>

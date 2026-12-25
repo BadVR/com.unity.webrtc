@@ -1,84 +1,102 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace Unity.WebRTC
 {
-    static class WeakReferenceExtension
-    {
-        public static object NullOrValue(this WeakReference reference)
-        {
-            return reference.IsAlive ? reference.Target : null;
-        }
-    }
-
+    /// <summary>
+    /// The wrappers of native objects by native pointer.
+    /// </summary>
+    /// <remarks>
+    /// A wrapper that has been garbage collected keeps its entry until it is disposed on the main thread or until a
+    /// newer wrapper of the same native object takes its place. Native threads read the table too.
+    /// </remarks>
     internal class WeakReferenceTable
     {
-        private Hashtable m_table = new Hashtable();
+        private readonly Dictionary<IntPtr, WeakReference> m_table = new Dictionary<IntPtr, WeakReference>();
 
-        public void Add(object key, object value)
-        {
-            Hashtable.Synchronized(m_table).Add(key, new WeakReference(value));
-        }
-
-        public void Remove(object key)
-        {
-            Hashtable.Synchronized(m_table).Remove(key);
-        }
-
-        public object this[object key]
+        /// <summary>
+        /// The wrapper of a native object. Null if there is none or if it has been garbage collected.
+        /// </summary>
+        public object this[IntPtr key]
         {
             get
             {
-                var table = Hashtable.Synchronized(m_table);
-                WeakReference reference = table[key] as WeakReference;
-                return reference.NullOrValue();
+                lock (m_table)
+                {
+                    return m_table.TryGetValue(key, out var reference) ? reference.Target : null;
+                }
             }
-        }
-
-        public bool TryGetValue<T>(object key, out T value)
-        {
-            if (!ContainsKey(key))
-            {
-                value = default;
-                return false;
-            }
-            value = (T)this[key];
-            return true;
         }
 
         public ICollection CopiedValues
         {
             get
             {
-                var table = Hashtable.Synchronized(m_table);
-                var array = new object[table.Count];
-                int i = 0;
-                foreach (var value in table.Values)
+                lock (m_table)
                 {
-                    var reference = value as WeakReference;
-                    array[i] = reference.NullOrValue();
-                    i++;
+                    return m_table.Values.Select(reference => reference.Target).ToArray();
                 }
-                return array;
+            }
+        }
+
+        public void Add(IntPtr key, object value)
+        {
+            lock (m_table)
+            {
+                if (this[key] != null)
+                    throw new ArgumentException($"{key} already has a wrapper.");
+                m_table[key] = new WeakReference(value);
+            }
+        }
+
+        /// <summary>
+        /// Whether a wrapper is responsible for its native object. False if a newer wrapper has taken its place.
+        /// </summary>
+        public bool Owns(IntPtr key, object value)
+        {
+            lock (m_table)
+            {
+                if (!m_table.TryGetValue(key, out var reference))
+                    return false;
+                // Null when the finalizer of the wrapper has run.
+                var owner = reference.Target;
+                return owner == null || owner == value;
+            }
+        }
+
+        /// <summary>
+        /// Removes a wrapper. Returns false if it is not responsible for its native object.
+        /// </summary>
+        public bool Remove(IntPtr key, object value)
+        {
+            lock (m_table)
+            {
+                return Owns(key, value) && m_table.Remove(key);
+            }
+        }
+
+        public bool TryGetValue<T>(IntPtr key, out T value) where T : class
+        {
+            value = this[key] as T;
+            return value != null;
+        }
+
+        public bool ContainsKey(IntPtr key)
+        {
+            lock (m_table)
+            {
+                return m_table.ContainsKey(key);
             }
         }
 
         public void Clear()
         {
-            Hashtable.Synchronized(m_table).Clear();
-        }
-
-        public bool ContainsKey(object key)
-        {
-            return Hashtable.Synchronized(m_table).ContainsKey(key);
-        }
-        public bool TryGetValue(object key, out object value)
-        {
-            value = null;
-            if (!ContainsKey(key))
-                return false;
-            value = this[key];
-            return true;
+            lock (m_table)
+            {
+                m_table.Clear();
+            }
         }
     }
 }

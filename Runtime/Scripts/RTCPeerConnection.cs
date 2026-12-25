@@ -173,7 +173,7 @@ namespace Unity.WebRTC
         /// </remarks>
         ~RTCPeerConnection()
         {
-            this.Dispose();
+            WebRTC.DisposeOnMainThread(this);
         }
 
         /// <summary>
@@ -199,8 +199,8 @@ namespace Unity.WebRTC
             {
                 Close();
                 DisposeAllTransceivers();
+                WebRTC.Table.Remove(self, this);
                 WebRTC.Context.DeletePeerConnection(self);
-                WebRTC.Table.Remove(self);
                 self = IntPtr.Zero;
             }
 

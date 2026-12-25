@@ -65,32 +65,7 @@ namespace Unity.WebRTC
 
         internal RTCRtpReceiver(IntPtr ptr, RTCPeerConnection peer) : base(ptr)
         {
-            WebRTC.Table.Add(self, this);
             this.peer = peer;
-        }
-
-        /// <summary>
-        /// Finalizer for RTCRtpReceiver.
-        /// </summary>
-        ~RTCRtpReceiver()
-        {
-            this.Dispose();
-        }
-
-        /// <summary>
-        /// Releases resources used by the object.
-        /// </summary>
-        public override void Dispose()
-        {
-            if (this.disposed)
-            {
-                return;
-            }
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Table.Remove(self);
-            }
-            base.Dispose();
         }
 
         /// <summary>

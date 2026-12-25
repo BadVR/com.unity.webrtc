@@ -736,13 +736,15 @@ namespace Unity.WebRTC
 #endif
         private static Context s_context = null;
         private static SynchronizationContext s_syncContext;
+        private static SynchronizationContext s_mainThreadContext;
         private static ILogger s_logger;
 
         [RuntimeInitializeOnLoadMethod]
         static void RuntimeInitializeOnLoadMethod()
         {
             // Initialize a custom invokable synchronization context to wrap the main thread UnitySynchronizationContext
-            s_syncContext = new ExecutableUnitySynchronizationContext(SynchronizationContext.Current);
+            s_mainThreadContext = SynchronizationContext.Current;
+            s_syncContext = new ExecutableUnitySynchronizationContext(s_mainThreadContext);
         }
 
         internal static void InitializeInternal(bool limitTextureSize = true, bool enableNativeLog = false,
@@ -760,6 +762,7 @@ namespace Unity.WebRTC
 #if (UNITY_IOS || UNITY_VISIONOS) && !UNITY_EDITOR
             NativeMethods.RegisterRenderingWebRTCPlugin();
 #endif
+            s_mainThreadContext = SynchronizationContext.Current;
             s_context = Context.Create();
             s_context.limitTextureSize = limitTextureSize;
 
@@ -1151,6 +1154,33 @@ namespace Unity.WebRTC
                 s_syncContext.Post(Destroy, Tuple.Create(obj, delay));
         }
 
+        /// <summary>
+        /// Disposes an object for its finalizer.
+        /// </summary>
+        /// <remarks>
+        /// Finalizers run on the thread of the garbage collector. Disposing there would release native objects and
+        /// change the table while the main thread looks the same objects up or creates new wrappers for them.
+        /// </remarks>
+        internal static void DisposeOnMainThread(IDisposable obj)
+        {
+            // Disposing the context has released the native objects.
+            Context context = s_context;
+            if (context == null)
+                return;
+
+            // s_syncContext is not suitable because it only runs in play mode.
+            if (s_mainThreadContext == null)
+            {
+                obj.Dispose();
+                return;
+            }
+            s_mainThreadContext.Post(_ =>
+            {
+                if (context == s_context)
+                    obj.Dispose();
+            }, null);
+        }
+
         internal static void DelayActionOnMainThread(Action callback, float delay)
         {
             s_syncContext.Post(DelayAction, Tuple.Create(callback, delay));
@@ -1223,25 +1253,13 @@ namespace Unity.WebRTC
 
         internal static T FindOrCreate<T>(IntPtr ptr, Func<IntPtr, T> constructor) where T : class
         {
-            if (Context.table.ContainsKey(ptr))
+            object wrapper = Table[ptr];
+            if (wrapper == null)
             {
-                if (Context.table[ptr] == null)
-                {
-                    // The object has been garbage collected.
-                    // But the finalizer has not been called.
-                    Context.table.Remove(ptr);
-                    return constructor(ptr);
-                }
-                if (Context.table[ptr] is T value)
-                {
-                    return value;
-                }
-                throw new InvalidCastException($"{ptr} is not {typeof(T).Name}");
-            }
-            else
-            {
+                // There is no wrapper, or it has been garbage collected and not disposed yet.
                 return constructor(ptr);
             }
+            return wrapper as T ?? throw new InvalidCastException($"{ptr} is not {typeof(T).Name}");
         }
 
         [AOT.MonoPInvokeCallback(typeof(DelegateDebugLog))]

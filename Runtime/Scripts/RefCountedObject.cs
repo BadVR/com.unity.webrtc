@@ -18,6 +18,15 @@ namespace Unity.WebRTC
         {
             self = ptr;
             WebRTC.Context.AddRefPtr(self);
+            WebRTC.Table.Add(self, this);
+        }
+
+        /// <summary>
+        /// Releases the resources of an object that has not been disposed.
+        /// </summary>
+        ~RefCountedObject()
+        {
+            WebRTC.DisposeOnMainThread(this);
         }
 
         internal IntPtr GetSelfOrThrow()
@@ -42,7 +51,9 @@ namespace Unity.WebRTC
 
             if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
             {
-                WebRTC.Context.DeleteRefPtr(self);
+                // The context keeps one reference for each native object. A newer wrapper has taken it over.
+                if (WebRTC.Table.Remove(self, this))
+                    WebRTC.Context.DeleteRefPtr(self);
                 self = IntPtr.Zero;
             }
 
