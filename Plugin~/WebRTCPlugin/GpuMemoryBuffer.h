@@ -60,9 +60,13 @@ namespace webrtc
         ~GpuMemoryBufferFromUnity() override;
 
     private:
+        // Returns true if hardware encoders read the frame through CUDA. Everything else reads textureCpuRead_.
+        bool UsesCuda() const;
+
         IGraphicsDevice* device_;
         UnityRenderingExtTextureFormat format_;
         Size size_;
+        // Only created for CUDA.
         std::unique_ptr<ITexture2D> texture_;
         std::unique_ptr<ITexture2D> textureCpuRead_;
         std::unique_ptr<GpuMemoryBufferHandle> handle_;
