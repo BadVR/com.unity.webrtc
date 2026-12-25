@@ -44,17 +44,6 @@ namespace Unity.WebRTC
             NativeMethods.MediaStreamGetID(GetSelfOrThrow()).AsAnsiStringWithFreeMem();
 
         /// <summary>
-        ///     Finalizer for <see cref="MediaStream"/>.
-        /// </summary>
-        /// <remarks>
-        ///     Ensures that resources are released by calling the `Dispose` method.
-        /// </remarks>
-        ~MediaStream()
-        {
-            this.Dispose();
-        }
-
-        /// <summary>
         ///     Disposes of MediaStream.
         /// </summary>
         /// <remarks>
@@ -71,10 +60,10 @@ namespace Unity.WebRTC
             {
                 return;
             }
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
+            // A newer wrapper has registered an observer of its own in place of this one.
+            if (self != IntPtr.Zero && !WebRTC.Context.IsNull && WebRTC.Table.Owns(self, this))
             {
                 WebRTC.Context.UnRegisterMediaStreamObserver(this);
-                WebRTC.Table.Remove(self);
             }
             base.Dispose();
         }
@@ -229,7 +218,6 @@ namespace Unity.WebRTC
         /// <param name="ptr"></param>
         internal MediaStream(IntPtr ptr) : base(ptr)
         {
-            WebRTC.Table.Add(self, this);
             WebRTC.Context.RegisterMediaStreamObserver(this);
             WebRTC.Context.MediaStreamRegisterOnAddTrack(this, MediaStreamOnAddTrack);
             WebRTC.Context.MediaStreamRegisterOnRemoveTrack(this, MediaStreamOnRemoveTrack);

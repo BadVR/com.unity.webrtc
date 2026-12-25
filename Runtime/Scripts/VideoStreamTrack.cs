@@ -222,8 +222,7 @@ namespace Unity.WebRTC
         public VideoStreamTrack(Texture texture, CopyTexture copyTexture = null)
             : base(CreateVideoTrack(texture, out var source))
         {
-            if (!s_tracks.TryAdd(self, new WeakReference<VideoStreamTrack>(this)))
-                throw new InvalidOperationException();
+            s_tracks[self] = new WeakReference<VideoStreamTrack>(this);
 
             m_dataptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(VideoStreamTrackData)));
             Marshal.StructureToPtr(m_data, m_dataptr, false);
@@ -244,8 +243,7 @@ namespace Unity.WebRTC
         internal VideoStreamTrack(IntPtr ptr)
             : base(CreateVideoTrack(ptr))
         {
-            if (!s_tracks.TryAdd(self, new WeakReference<VideoStreamTrack>(this)))
-                throw new InvalidOperationException();
+            s_tracks[self] = new WeakReference<VideoStreamTrack>(this);
 
             m_dataptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(VideoStreamTrackData)));
             Marshal.StructureToPtr(m_data, m_dataptr, false);
@@ -287,7 +285,9 @@ namespace Unity.WebRTC
                     }, 0.1f);
                 }
 
-                s_tracks.TryRemove(self, out var value);
+                // A newer wrapper has replaced the entry of this one.
+                if (WebRTC.Table.Owns(self, this))
+                    s_tracks.TryRemove(self, out _);
             }
             base.Dispose();
         }
@@ -299,12 +299,15 @@ namespace Unity.WebRTC
 
         /// <summary>
         /// On Windows or macOS, VideoStreamTrack doesn't work with OpenGL.
+        /// It also doesn't work without a graphics device, e.g. with -nographics.
         /// </summary>
         /// <param name="platform"></param>
         /// <param name="graphicsDeviceType"></param>
         /// <returns></returns>
         internal static bool IsSupported(RuntimePlatform platform, UnityEngine.Rendering.GraphicsDeviceType graphicsDeviceType)
         {
+            if (graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                return false;
             if (platform != RuntimePlatform.WindowsEditor &&
                 platform != RuntimePlatform.WindowsPlayer &&
                 platform != RuntimePlatform.OSXEditor &&
@@ -325,7 +328,7 @@ namespace Unity.WebRTC
         static IntPtr CreateVideoTrack(Texture texture, out VideoTrackSource source)
         {
             if (!IsSupported(Application.platform, SystemInfo.graphicsDeviceType))
-                throw new NotSupportedException($"Not Support OpenGL API on {Application.platform} in Unity WebRTC.");
+                throw new NotSupportedException($"VideoStreamTrack does not support {SystemInfo.graphicsDeviceType} on {Application.platform}.");
 
             WebRTC.ValidateGraphicsFormat(texture.graphicsFormat);
 
@@ -346,7 +349,7 @@ namespace Unity.WebRTC
         static IntPtr CreateVideoTrack(IntPtr ptr)
         {
             if (!IsSupported(Application.platform, SystemInfo.graphicsDeviceType))
-                throw new NotSupportedException($"Not Support OpenGL API on {Application.platform} in Unity WebRTC.");
+                throw new NotSupportedException($"VideoStreamTrack does not support {SystemInfo.graphicsDeviceType} on {Application.platform}.");
             return ptr;
         }
     }
@@ -367,12 +370,6 @@ namespace Unity.WebRTC
         public VideoTrackSource()
             : base(WebRTC.Context.CreateVideoTrackSource())
         {
-            WebRTC.Table.Add(self, this);
-        }
-
-        ~VideoTrackSource()
-        {
-            this.Dispose();
         }
 
         public void Update()
@@ -399,10 +396,6 @@ namespace Unity.WebRTC
             // so set the delay 100ms to wait the task of another thread.
             WebRTC.DestroyOnMainThread(destTexture_, 0.1f);
 
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Table.Remove(self);
-            }
             base.Dispose();
         }
     }
@@ -439,7 +432,7 @@ namespace Unity.WebRTC
 
         ~UnityVideoRenderer()
         {
-            this.Dispose();
+            WebRTC.DisposeOnMainThread(this);
         }
 
         public void Dispose()
@@ -458,8 +451,8 @@ namespace Unity.WebRTC
                 }
                 WebRTC.DestroyOnMainThread(Texture);
                 TexturePtr = IntPtr.Zero;
+                WebRTC.Table.Remove(self, this);
                 WebRTC.Context.DeleteVideoRenderer(self);
-                WebRTC.Table.Remove(self);
                 self = IntPtr.Zero;
             }
 

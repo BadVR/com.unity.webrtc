@@ -160,7 +160,7 @@ namespace Unity.WebRTC
 
             ~AudioStreamRenderer()
             {
-                this.Dispose();
+                WebRTC.DisposeOnMainThread(this);
             }
 
             public void Dispose()
@@ -174,7 +174,7 @@ namespace Unity.WebRTC
                     {
                         if (_track != null && WebRTC.Table.ContainsKey(_track.self))
                             _track.RemoveSink(this);
-                        WebRTC.Table.Remove(self);
+                        WebRTC.Table.Remove(self, this);
                         WebRTC.Context.DeleteAudioTrackSink(self);
                     }
                     self = IntPtr.Zero;
@@ -497,31 +497,11 @@ namespace Unity.WebRTC
     {
         public AudioTrackSource() : base(WebRTC.Context.CreateAudioTrackSource())
         {
-            WebRTC.Table.Add(self, this);
-        }
-
-        ~AudioTrackSource()
-        {
-            this.Dispose();
         }
 
         public void Update(IntPtr array, int sampleRate, int channels, int frames)
         {
             NativeMethods.AudioSourceProcessLocalAudio(GetSelfOrThrow(), array, sampleRate, channels, frames);
-        }
-
-        public override void Dispose()
-        {
-            if (this.disposed)
-            {
-                return;
-            }
-
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Table.Remove(self);
-            }
-            base.Dispose();
         }
     }
 }

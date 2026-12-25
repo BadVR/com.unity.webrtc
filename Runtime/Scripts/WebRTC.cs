@@ -736,13 +736,15 @@ namespace Unity.WebRTC
 #endif
         private static Context s_context = null;
         private static SynchronizationContext s_syncContext;
+        private static SynchronizationContext s_mainThreadContext;
         private static ILogger s_logger;
 
         [RuntimeInitializeOnLoadMethod]
         static void RuntimeInitializeOnLoadMethod()
         {
             // Initialize a custom invokable synchronization context to wrap the main thread UnitySynchronizationContext
-            s_syncContext = new ExecutableUnitySynchronizationContext(SynchronizationContext.Current);
+            s_mainThreadContext = SynchronizationContext.Current;
+            s_syncContext = new ExecutableUnitySynchronizationContext(s_mainThreadContext);
         }
 
         internal static void InitializeInternal(bool limitTextureSize = true, bool enableNativeLog = false,
@@ -760,6 +762,7 @@ namespace Unity.WebRTC
 #if (UNITY_IOS || UNITY_VISIONOS) && !UNITY_EDITOR
             NativeMethods.RegisterRenderingWebRTCPlugin();
 #endif
+            s_mainThreadContext = SynchronizationContext.Current;
             s_context = Context.Create();
             s_context.limitTextureSize = limitTextureSize;
 
@@ -771,6 +774,7 @@ namespace Unity.WebRTC
         /// </summary>
         /// <remarks>
         ///    `Update` method updates the texture data for all video tracks at the end of each frame.
+        ///    When Unity runs in batch mode, it updates the texture data once per frame after `Update` instead.
         /// </remarks>
         /// <returns>`IEnumerator` to facilitate coroutine execution.</returns>
         /// <example>
@@ -780,35 +784,39 @@ namespace Unity.WebRTC
         /// </example>
         public static IEnumerator Update()
         {
-            var instruction = new WaitForEndOfFrame();
+            // WaitForEndOfFrame is never resumed when Unity runs with -batchmode,
+            // so wait for the next frame there instead.
+            var instruction = Application.isBatchMode ? null : new WaitForEndOfFrame();
 
             while (true)
             {
                 // Wait until all frame rendering is done
                 yield return instruction;
+
+                // The context is disposed before an assembly reload and when the application quits, while this
+                // coroutine may still be running.
+                var context = Context;
+                if (context == null)
+                    continue;
                 {
                     var tempTextureActive = RenderTexture.active;
                     RenderTexture.active = null;
 
-                    var batch = Context.batch;
-                    batch.ResizeCapacity(VideoStreamTrack.s_tracks.Count);
+                    var batch = context.batch;
+                    batch.Begin();
 
-                    int trackIndex = 0;
-                    foreach (var reference in VideoStreamTrack.s_tracks.Values)
+                    // Enumerate the dictionary itself: its Values property copies every value to a new list.
+                    foreach (var pair in VideoStreamTrack.s_tracks)
                     {
-                        if (!reference.TryGetTarget(out var track))
+                        if (!pair.Value.TryGetTarget(out var track))
                             continue;
 
                         track.UpdateTexture();
                         if (track.DataPtr != IntPtr.Zero)
-                        {
-                            batch.data.tracks[trackIndex] = track.DataPtr;
-                            trackIndex++;
-                        }
+                            batch.Add(track.DataPtr);
                     }
 
-                    batch.data.tracksCount = trackIndex;
-                    if (trackIndex > 0)
+                    if (batch.Count > 0)
                         batch.Submit();
 
                     RenderTexture.active = tempTextureActive;
@@ -907,6 +915,9 @@ namespace Unity.WebRTC
         /// <param name="nSecTimeout">The timeout value specified in nanoseconds.</param>
         public static void SetGraphicsSyncTimeout(uint nSecTimeout)
         {
+            // There is no graphics device to configure when Unity runs with -nographics.
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                return;
             NativeMethods.SetGraphicsSyncTimeout(nSecTimeout);
         }
 
@@ -1143,6 +1154,33 @@ namespace Unity.WebRTC
                 s_syncContext.Post(Destroy, Tuple.Create(obj, delay));
         }
 
+        /// <summary>
+        /// Disposes an object for its finalizer.
+        /// </summary>
+        /// <remarks>
+        /// Finalizers run on the thread of the garbage collector. Disposing there would release native objects and
+        /// change the table while the main thread looks the same objects up or creates new wrappers for them.
+        /// </remarks>
+        internal static void DisposeOnMainThread(IDisposable obj)
+        {
+            // Disposing the context has released the native objects.
+            Context context = s_context;
+            if (context == null)
+                return;
+
+            // s_syncContext is not suitable because it only runs in play mode.
+            if (s_mainThreadContext == null)
+            {
+                obj.Dispose();
+                return;
+            }
+            s_mainThreadContext.Post(_ =>
+            {
+                if (context == s_context)
+                    obj.Dispose();
+            }, null);
+        }
+
         internal static void DelayActionOnMainThread(Action callback, float delay)
         {
             s_syncContext.Post(DelayAction, Tuple.Create(callback, delay));
@@ -1215,25 +1253,13 @@ namespace Unity.WebRTC
 
         internal static T FindOrCreate<T>(IntPtr ptr, Func<IntPtr, T> constructor) where T : class
         {
-            if (Context.table.ContainsKey(ptr))
+            object wrapper = Table[ptr];
+            if (wrapper == null)
             {
-                if (Context.table[ptr] == null)
-                {
-                    // The object has been garbage collected.
-                    // But the finalizer has not been called.
-                    Context.table.Remove(ptr);
-                    return constructor(ptr);
-                }
-                if (Context.table[ptr] is T value)
-                {
-                    return value;
-                }
-                throw new InvalidCastException($"{ptr} is not {typeof(T).Name}");
-            }
-            else
-            {
+                // There is no wrapper, or it has been garbage collected and not disposed yet.
                 return constructor(ptr);
             }
+            return wrapper as T ?? throw new InvalidCastException($"{ptr} is not {typeof(T).Name}");
         }
 
         [AOT.MonoPInvokeCallback(typeof(DelegateDebugLog))]
@@ -1264,10 +1290,9 @@ namespace Unity.WebRTC
             {
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
-                    var observer = connection.FindObserver<SetSessionDescriptionObserver>(ptrObserver);
+                    var observer = connection.TakePendingCall<SetSessionDescriptionObserver>(ptrObserver);
                     if (observer == null)
                         return;
-                    connection.RemoveObserver(observer);
                     observer.Invoke(type, message);
                     observer.Dispose();
                 }
@@ -1281,10 +1306,9 @@ namespace Unity.WebRTC
             {
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
-                    var observer = connection.FindObserver<SetSessionDescriptionObserver>(ptrObserver);
+                    var observer = connection.TakePendingCall<SetSessionDescriptionObserver>(ptrObserver);
                     if (observer == null)
                         return;
-                    connection.RemoveObserver(observer);
                     observer.Invoke(type, message);
                     observer.Dispose();
                 }
@@ -1298,10 +1322,9 @@ namespace Unity.WebRTC
             {
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
-                    var observer = connection.FindObserver<CreateSessionDescriptionObserver>(ptrObserver);
+                    var observer = connection.TakePendingCall<CreateSessionDescriptionObserver>(ptrObserver);
                     if (observer == null)
                         return;
-                    connection.RemoveObserver(observer);
                     observer.Invoke(type, sdp, errorType, message);
                     observer.Dispose();
                 }
@@ -1312,19 +1335,27 @@ namespace Unity.WebRTC
         [AOT.MonoPInvokeCallback(typeof(DelegateCollectStats))]
         static void OnCollectStatsCallback(IntPtr ptr, IntPtr ptrCallback, IntPtr ptrReport)
         {
-            Sync(ptr, () =>
+            Context context = s_context;
+            s_syncContext.Post(_ =>
             {
-                RTCStatsReport report = WebRTC.FindOrCreate(ptrReport, ptr_ => new RTCStatsReport(ptr_));
-                if (Table[ptr] is RTCPeerConnection connection)
+                // A context that is disposed releases its reports.
+                if (context == null || context != s_context)
+                    return;
+
+                context.table.TryGetValue(ptr, out object value);
+                var callback = (value as RTCPeerConnection)?.TakePendingCall<RTCStatsCollectorCallback>(ptrCallback);
+                if (callback == null)
                 {
-                    RTCStatsCollectorCallback callback = connection.FindCollectStatsCallback(ptrCallback);
-                    if (callback == null)
-                        return;
-                    connection.RemoveCollectStatsCallback(callback);
-                    callback.Invoke(report);
-                    callback.Dispose();
+                    // The peer connection has been disposed, so nobody else releases the report.
+                    context.DeleteStatsReport(ptrReport);
+                    return;
                 }
-            });
+
+                // Calls that are close together get the same native report. The native side keeps one reference
+                // for each call, so each call needs its own instance that releases it.
+                callback.Invoke(new RTCStatsReport(ptrReport));
+                callback.Dispose();
+            }, null);
         }
 
         [AOT.MonoPInvokeCallback(typeof(DelegateTransformedFrame))]

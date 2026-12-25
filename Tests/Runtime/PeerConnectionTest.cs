@@ -106,7 +106,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddTrack()
         {
             var peer = new RTCPeerConnection();
@@ -140,7 +140,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddTransceiver()
         {
             var peer = new RTCPeerConnection();
@@ -183,7 +183,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void GetTransceiversReturnsNotEmptyAfterDisposingTransceiver()
         {
             // `RTCPeerConnection.AddTransceiver` method is not intuitive. Moreover, we don't have the API to remove
@@ -197,7 +197,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void GetTransceiversReturnsNotEmptyAfterCallingRemoveTrack()
         {
             // Also, `RTCPeerConnection.AddTrack` and `RTCPeerConnection.RemoveTrack` method is not intuitive.
@@ -246,7 +246,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddTransceiverTrackKindVideo()
         {
             var peer = new RTCPeerConnection();
@@ -268,7 +268,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddTransceiverWithInit()
         {
             var peer = new RTCPeerConnection();
@@ -301,7 +301,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddTransceiverWithKindAndInit()
         {
             var peer = new RTCPeerConnection();
@@ -341,7 +341,7 @@ namespace Unity.WebRTC.RuntimeTest
 
 
         [Test]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void GetAndSetDirectionTransceiver()
         {
             var peer = new RTCPeerConnection();
@@ -1056,7 +1056,7 @@ namespace Unity.WebRTC.RuntimeTest
 
         [UnityTest]
         [Timeout(5000)]
-        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL")]
+        [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL, "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public IEnumerator GetStatsReturnsReport()
         {
             var go1 = new GameObject("Test1");
@@ -1199,6 +1199,27 @@ namespace Unity.WebRTC.RuntimeTest
             peer2.Dispose();
             Object.DestroyImmediate(source.clip);
             Object.DestroyImmediate(obj);
+        }
+
+        [UnityTest]
+        [Timeout(20000)]
+        public IEnumerator AllCallsMadeInOneFrameComplete()
+        {
+            using (var peer = new RTCPeerConnection())
+            {
+                peer.AddTransceiver(TrackKind.Audio);
+                var operations = new List<AsyncOperationBase>();
+                for (int i = 0; i < 100; i++)
+                {
+                    operations.Add(peer.GetStats());
+                    operations.Add(peer.CreateOffer());
+                    // The native side reports the results now, so later calls can get the address of earlier ones.
+                    System.Threading.Thread.Sleep(1);
+                }
+
+                yield return new WaitUntilWithTimeout(() => operations.All(operation => operation.IsDone), 5000);
+                Assert.That(operations.Count(operation => !operation.IsDone), Is.Zero);
+            }
         }
 
         private IEnumerator SignalingOffer(RTCPeerConnection @from, RTCPeerConnection to)

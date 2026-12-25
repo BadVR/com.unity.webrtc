@@ -233,15 +233,6 @@ namespace Unity.WebRTC
         {
             Kind = kind;
             callback_ = callback;
-            WebRTC.Table.Add(self, this);
-        }
-
-        /// <summary>
-        /// Releases resources used by the transform.
-        /// </summary>
-        ~RTCRtpTransform()
-        {
-            this.Dispose();
         }
 
         /// <summary>
@@ -251,22 +242,6 @@ namespace Unity.WebRTC
         public void Write(RTCEncodedFrame frame)
         {
             NativeMethods.FrameTransformerSendFrameToSink(self, frame.self);
-        }
-
-        /// <summary>
-        /// Releases resources used by the transform.
-        /// </summary>
-        public override void Dispose()
-        {
-            if (this.disposed)
-            {
-                return;
-            }
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Table.Remove(self);
-            }
-            base.Dispose();
         }
     }
 

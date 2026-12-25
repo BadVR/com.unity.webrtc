@@ -57,43 +57,6 @@ namespace Unity.WebRTC
 
         internal MediaStreamTrack(IntPtr ptr) : base(ptr)
         {
-            WebRTC.Table.Add(self, this);
-        }
-
-        /// <summary>
-        ///     Finalizer for MediaStreamTrack.
-        /// </summary>
-        /// <remarks>
-        ///     Ensures that resources are released by calling the `Dispose` method
-        /// </remarks>
-        ~MediaStreamTrack()
-        {
-            this.Dispose();
-        }
-
-        /// <summary>
-        ///     Disposes of MediaStreamTrack.
-        /// </summary>
-        /// <remarks>
-        ///     `Dispose` method disposes of the `MediaStreamTrack` and releases the associated resources. 
-        /// </remarks>
-        /// <example>
-        ///     <code lang="cs"><![CDATA[
-        ///         mediaStreamTrack.Dispose();
-        ///     ]]></code>
-        /// </example>
-        public override void Dispose()
-        {
-            if (this.disposed)
-            {
-                return;
-            }
-
-            if (self != IntPtr.Zero && !WebRTC.Context.IsNull)
-            {
-                WebRTC.Table.Remove(self);
-            }
-            base.Dispose();
         }
 
         /// <summary>

@@ -55,22 +55,44 @@ namespace Unity.WebRTC
         }
     }
 
-    internal class Batch
+    /// <summary>
+    /// The list of video tracks handed to the native plugin on the rendering thread once per frame.
+    /// </summary>
+    /// <remarks>
+    /// The rendering thread reads a submitted list later than the main thread writes it, so each frame uses the
+    /// next of a few buffers. A buffer is only rewritten or resized once it is <see cref="k_BufferCount"/> frames
+    /// old. The lists are written straight to unmanaged memory: marshalling a struct that holds a managed array
+    /// makes IL2CPP allocate a native copy of the array on every call, and nothing frees it.
+    /// </remarks>
+    internal unsafe class Batch
     {
+        // Keep in sync with BatchData in UnityRenderEvent.cpp.
         [StructLayout(LayoutKind.Sequential)]
-        public struct BatchData
+        struct BatchData
         {
             public int tracksCount;
-            [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)]
-            public IntPtr[] tracks;
+            public IntPtr* tracks;
         }
 
-        public BatchData data;
-        public IntPtr ptr;
+        const int k_BufferCount = 4;
+        const int k_CapacityStep = 32;
+
+        // Each buffer is one block: a BatchData followed by the array its tracks field points to.
+        readonly IntPtr[] m_Buffers = new IntPtr[k_BufferCount];
+        readonly int[] m_Capacities = new int[k_BufferCount];
+        int m_Index;
+
+        /// <summary>
+        /// The buffer being filled, to be passed to the render event.
+        /// </summary>
+        public IntPtr Ptr => m_Buffers[m_Index];
+
+        public int Count => ((BatchData*)Ptr)->tracksCount;
 
         public Batch()
         {
-            ResizeCapacity(1);
+            for (int i = 0; i < k_BufferCount; i++)
+                Allocate(i, k_CapacityStep);
         }
 
         ~Batch()
@@ -80,45 +102,60 @@ namespace Unity.WebRTC
 
         public void Dispose()
         {
-            if (ptr != IntPtr.Zero)
+            for (int i = 0; i < k_BufferCount; i++)
             {
-                Marshal.FreeHGlobal(ptr);
-                ptr = IntPtr.Zero;
+                Marshal.FreeHGlobal(m_Buffers[i]);
+                m_Buffers[i] = IntPtr.Zero;
+                m_Capacities[i] = 0;
             }
+            GC.SuppressFinalize(this);
         }
 
-        public void ResizeCapacity(int totalTracks)
+        /// <summary>
+        /// Starts an empty list in the next buffer.
+        /// </summary>
+        public void Begin()
         {
-            const int roundedCapacity = 32;
-            int totalCapacity = ((totalTracks + roundedCapacity) / roundedCapacity) * roundedCapacity;
+            m_Index = (m_Index + 1) % k_BufferCount;
+            ((BatchData*)Ptr)->tracksCount = 0;
+        }
 
-            if (ptr != IntPtr.Zero && data.tracks.Length >= totalCapacity)
-                return;
+        public void Add(IntPtr trackData)
+        {
+            int count = Count;
+            if (count == m_Capacities[m_Index])
+                Allocate(m_Index, count + k_CapacityStep);
 
-            data.tracksCount = 0;
-            data.tracks = new IntPtr[totalCapacity];
+            var data = (BatchData*)Ptr;
+            data->tracks[count] = trackData;
+            data->tracksCount = count + 1;
+        }
 
-            int size = Marshal.SizeOf(typeof(BatchData)) +
-                       Marshal.SizeOf(typeof(IntPtr)) * data.tracks.Length;
+        // Replaces a buffer with a larger one, keeping its content.
+        void Allocate(int index, int capacity)
+        {
+            IntPtr previous = m_Buffers[index];
+            IntPtr buffer = Marshal.AllocHGlobal(sizeof(BatchData) + sizeof(IntPtr) * capacity);
 
-            if (ptr == IntPtr.Zero)
-                ptr = Marshal.AllocHGlobal(size);
-            else
-                ptr = Marshal.ReAllocHGlobal(ptr, (IntPtr)size);
-            Marshal.StructureToPtr(data, ptr, false);
+            var data = (BatchData*)buffer;
+            data->tracks = (IntPtr*)(data + 1);
+            data->tracksCount = 0;
+            if (previous != IntPtr.Zero)
+            {
+                var previousData = (BatchData*)previous;
+                data->tracksCount = previousData->tracksCount;
+                for (int i = 0; i < previousData->tracksCount; i++)
+                    data->tracks[i] = previousData->tracks[i];
+                Marshal.FreeHGlobal(previous);
+            }
+
+            m_Buffers[index] = buffer;
+            m_Capacities[index] = capacity;
         }
 
         public void Submit(bool flush = false)
         {
-            if (flush == false)
-            {
-                Marshal.StructureToPtr(data, ptr, false);
-                WebRTC.Context.BatchUpdate(ptr);
-            }
-            else
-            {
-                WebRTC.Context.BatchUpdate(IntPtr.Zero);
-            }
+            WebRTC.Context.BatchUpdate(flush ? IntPtr.Zero : Ptr);
             VideoUpdateMethods.Flush();
         }
     }

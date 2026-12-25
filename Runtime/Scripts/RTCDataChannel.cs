@@ -793,19 +793,10 @@ namespace Unity.WebRTC
         internal RTCDataChannel(IntPtr ptr, RTCPeerConnection peerConnection)
             : base(ptr)
         {
-            WebRTC.Table.Add(self, this);
             WebRTC.Context.DataChannelRegisterOnMessage(self, DataChannelNativeOnMessage);
             WebRTC.Context.DataChannelRegisterOnOpen(self, DataChannelNativeOnOpen);
             WebRTC.Context.DataChannelRegisterOnClose(self, DataChannelNativeOnClose);
             WebRTC.Context.DataChannelRegisterOnError(self, DataChannelNativeOnError);
-        }
-
-        /// <summary>
-        /// Finalizer for <see cref="RTCDataChannel"/>.
-        /// </summary>
-        ~RTCDataChannel()
-        {
-            this.Dispose();
         }
 
         /// <summary>
@@ -871,7 +862,6 @@ namespace Unity.WebRTC
             {
                 Close();
                 WebRTC.Context.DeleteDataChannel(self);
-                WebRTC.Table.Remove(self);
             }
             base.Dispose();
         }

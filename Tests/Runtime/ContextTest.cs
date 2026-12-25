@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace Unity.WebRTC.RuntimeTest
 {
@@ -27,9 +29,15 @@ namespace Unity.WebRTC.RuntimeTest
             UnityEngine.Debug.unityLogger.Log(logType, str);
         }
 
-        [SetUp]
-        public void SetUp()
+        [UnitySetUp]
+        public IEnumerator SetUp()
         {
+            // Objects leaked by earlier tests are disposed on the main thread after their finalizers have run, and
+            // native errors they cause would be reported through this fixture's logger as exceptions. Let that
+            // happen before registering it.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            yield return null;
             NativeMethods.RegisterDebugLog(DebugLog, true, NativeLoggingSeverity.Verbose);
         }
 
@@ -42,10 +50,6 @@ namespace Unity.WebRTC.RuntimeTest
         [Test]
         public void QuitAndInitContextManager()
         {
-            // ignore error message
-            // Unhandled log message: '[Exception] [000:016](rtp_transceiver.cc:598): PeerConnection is closed. (INVALID_STATE)
-            UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
-
             // ContextManager.Init is already called when the process reaches here.
             ContextManager.Quit();
             ContextManager.Init();
@@ -54,7 +58,6 @@ namespace Unity.WebRTC.RuntimeTest
             // Reinitialize
             WebRTC.InitializeInternal();
 #endif
-            UnityEngine.TestTools.LogAssert.ignoreFailingMessages = false;
         }
 
         [Test]
@@ -77,6 +80,15 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
+        public void DisposePeerConnectionWithTransceiver()
+        {
+            // Disposing must not log a native error, which the logger registered in SetUp reports as an exception.
+            var peer = new RTCPeerConnection();
+            peer.AddTransceiver(TrackKind.Audio);
+            peer.Dispose();
+        }
+
+        [Test]
         public void CreateAndDeleteAudioTrack()
         {
             var context = WebRTC.Context;
@@ -87,6 +99,7 @@ namespace Unity.WebRTC.RuntimeTest
         }
 
         [Test]
+        [UnityEngine.TestTools.ConditionalIgnore(ConditionalIgnore.NoGraphicsDevice, "Requires a graphics device to create textures")]
         public void CreateAndDeleteVideoTrack()
         {
             var context = WebRTC.Context;
