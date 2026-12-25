@@ -794,10 +794,26 @@ namespace Unity.WebRTC
             : base(ptr)
         {
             WebRTC.Table.Add(self, this);
-            WebRTC.Context.DataChannelRegisterOnMessage(self, DataChannelNativeOnMessage);
-            WebRTC.Context.DataChannelRegisterOnOpen(self, DataChannelNativeOnOpen);
-            WebRTC.Context.DataChannelRegisterOnClose(self, DataChannelNativeOnClose);
-            WebRTC.Context.DataChannelRegisterOnError(self, DataChannelNativeOnError);
+            RegisterNativeCallbacks(WebRTC.Context, self);
+        }
+
+        /// <summary>
+        /// Hooks the native data channel up to the static callbacks of this class.
+        /// </summary>
+        /// <remarks>
+        /// For a channel announced by the remote peer this is called on the native thread
+        /// from <c>RTCPeerConnection.PCOnDataChannel</c>, before the managed wrapper exists.
+        /// The native observer drops every message that arrives while no callback is set,
+        /// and the remote peer may send as soon as its side opens, so waiting for the wrapper
+        /// (one main-thread post later) loses those messages. The callbacks post to the main
+        /// thread after the post that creates the wrapper, so they find it in the table.
+        /// </remarks>
+        internal static void RegisterNativeCallbacks(Context context, IntPtr ptr)
+        {
+            context.DataChannelRegisterOnMessage(ptr, DataChannelNativeOnMessage);
+            context.DataChannelRegisterOnOpen(ptr, DataChannelNativeOnOpen);
+            context.DataChannelRegisterOnClose(ptr, DataChannelNativeOnClose);
+            context.DataChannelRegisterOnError(ptr, DataChannelNativeOnError);
         }
 
         /// <summary>
