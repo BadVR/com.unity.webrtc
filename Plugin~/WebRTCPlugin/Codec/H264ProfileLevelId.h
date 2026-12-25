@@ -9,12 +9,12 @@ namespace webrtc
 {
     using namespace ::webrtc;
 
-    // Returns the minumum level which can supports given parameters.
+    // Returns the lowest level that supports the given parameters.
     // webrtc::H264SupportedLevel function is defined in libwebrtc, but that is for decoder.
-    absl::optional<H264Level> H264SupportedLevel(int maxFramePixelCount, int maxFramerate, int maxBitrate);
+    absl::optional<H264Level> H264SupportedLevel(int width, int height, int maxFramerate, int maxBitrate);
 
-    // Returns the max framerate that calclated by maxFramePixelCount.
-    int SupportedMaxFramerate(H264Level level, int maxFramePixelCount);
+    // Returns the highest framerate that the level supports for the given frame size.
+    int SupportedMaxFramerate(H264Level level, int width, int height);
 
 } // end namespace webrtc
 } // end namespace unity
