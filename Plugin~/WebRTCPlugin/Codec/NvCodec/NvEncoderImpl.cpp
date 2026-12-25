@@ -451,6 +451,17 @@ namespace webrtc
             }
         }
 
+        // The GPU can finish the frame too late. Skip it instead of reporting an error, because libwebrtc answers any
+        // encoder error by giving up on H.264.
+        auto buffer = video_frame->GetGpuMemoryBuffer();
+        if (!buffer->handle())
+        {
+            RTC_LOG(LS_WARNING) << "The GPU frame is not ready. Dropping frame.";
+            if (send_key_frame)
+                m_configurations[0].key_frame_request = true;
+            return WEBRTC_VIDEO_CODEC_OK;
+        }
+
         try
         {
             Size encodeSize(m_encoder->GetEncodeWidth(), m_encoder->GetEncodeHeight());
@@ -458,7 +469,6 @@ namespace webrtc
             const NvEncInputFrame* encoderInputFrame = m_encoder->GetNextInputFrame();
 
             // Copy CUDA buffer in VideoFrame to encoderInputFrame.
-            auto buffer = video_frame->GetGpuMemoryBuffer();
             if (!CopyResource(encoderInputFrame, buffer, encodeSize, m_context, m_memoryType))
                 return WEBRTC_VIDEO_CODEC_ENCODER_FAILURE;
 
