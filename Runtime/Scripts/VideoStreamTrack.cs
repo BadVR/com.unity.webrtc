@@ -91,6 +91,33 @@ namespace Unity.WebRTC
 
         internal VideoTrackSource m_source;
 
+        bool m_newFrame;
+
+        /// <summary>
+        ///     When true, a sending track's texture goes to the encoder only on frames after <see cref="NewFrame"/>
+        ///     was called, rather than on every Unity frame. For a source that renders less often than Unity
+        ///     runs, such as a camera on its own timer: otherwise the encoder gets the same image again on the
+        ///     frames in between, and when it drops frames to its maxFramerate it may keep a repeat instead of
+        ///     the new one. The default is false, which sends every frame.
+        /// </summary>
+        public bool SendOnlyNewFrames { get; set; }
+
+        /// <summary>
+        ///     Marks the texture as holding a new image, sent at the end of this frame. Only used when
+        ///     <see cref="SendOnlyNewFrames"/> is true.
+        /// </summary>
+        public void NewFrame() => m_newFrame = true;
+
+        // Whether this frame goes to the native side; clears the mark. Receiving tracks always do.
+        internal bool TakeFrame()
+        {
+            if (!SendOnlyNewFrames || !Encoding)
+                return true;
+            bool take = m_newFrame;
+            m_newFrame = false;
+            return take;
+        }
+
         UnityVideoRenderer m_renderer;
         VideoStreamTrackData m_data;
         IntPtr m_dataptr = IntPtr.Zero;

@@ -801,19 +801,28 @@ namespace Unity.WebRTC
 
                     var batch = context.batch;
                     batch.Begin();
+                    bool skipped = false;
 
                     // Enumerate the dictionary itself: its Values property copies every value to a new list.
                     foreach (var pair in VideoStreamTrack.s_tracks)
                     {
                         if (!pair.Value.TryGetTarget(out var track))
                             continue;
+                        if (!track.TakeFrame())
+                        {
+                            // SendOnlyNewFrames and no new image this frame
+                            skipped = true;
+                            continue;
+                        }
 
                         track.UpdateTexture();
                         if (track.DataPtr != IntPtr.Zero)
                             batch.Add(track.DataPtr);
                     }
 
-                    if (batch.Count > 0)
+                    // With Vulkan, the render event also tells the encoder which earlier frames the GPU has
+                    // finished, so the last new image is only sent if events continue after it.
+                    if (batch.Count > 0 || skipped)
                         batch.Submit();
 
                     RenderTexture.active = tempTextureActive;
