@@ -1272,10 +1272,9 @@ namespace Unity.WebRTC
             {
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
-                    var observer = connection.FindObserver<SetSessionDescriptionObserver>(ptrObserver);
+                    var observer = connection.TakePendingCall<SetSessionDescriptionObserver>(ptrObserver);
                     if (observer == null)
                         return;
-                    connection.RemoveObserver(observer);
                     observer.Invoke(type, message);
                     observer.Dispose();
                 }
@@ -1289,10 +1288,9 @@ namespace Unity.WebRTC
             {
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
-                    var observer = connection.FindObserver<SetSessionDescriptionObserver>(ptrObserver);
+                    var observer = connection.TakePendingCall<SetSessionDescriptionObserver>(ptrObserver);
                     if (observer == null)
                         return;
-                    connection.RemoveObserver(observer);
                     observer.Invoke(type, message);
                     observer.Dispose();
                 }
@@ -1306,10 +1304,9 @@ namespace Unity.WebRTC
             {
                 if (Table[ptr] is RTCPeerConnection connection)
                 {
-                    var observer = connection.FindObserver<CreateSessionDescriptionObserver>(ptrObserver);
+                    var observer = connection.TakePendingCall<CreateSessionDescriptionObserver>(ptrObserver);
                     if (observer == null)
                         return;
-                    connection.RemoveObserver(observer);
                     observer.Invoke(type, sdp, errorType, message);
                     observer.Dispose();
                 }
@@ -1320,19 +1317,27 @@ namespace Unity.WebRTC
         [AOT.MonoPInvokeCallback(typeof(DelegateCollectStats))]
         static void OnCollectStatsCallback(IntPtr ptr, IntPtr ptrCallback, IntPtr ptrReport)
         {
-            Sync(ptr, () =>
+            Context context = s_context;
+            s_syncContext.Post(_ =>
             {
-                RTCStatsReport report = WebRTC.FindOrCreate(ptrReport, ptr_ => new RTCStatsReport(ptr_));
-                if (Table[ptr] is RTCPeerConnection connection)
+                // A context that is disposed releases its reports.
+                if (context == null || context != s_context)
+                    return;
+
+                context.table.TryGetValue(ptr, out object value);
+                var callback = (value as RTCPeerConnection)?.TakePendingCall<RTCStatsCollectorCallback>(ptrCallback);
+                if (callback == null)
                 {
-                    RTCStatsCollectorCallback callback = connection.FindCollectStatsCallback(ptrCallback);
-                    if (callback == null)
-                        return;
-                    connection.RemoveCollectStatsCallback(callback);
-                    callback.Invoke(report);
-                    callback.Dispose();
+                    // The peer connection has been disposed, so nobody else releases the report.
+                    context.DeleteStatsReport(ptrReport);
+                    return;
                 }
-            });
+
+                // Calls that are close together get the same native report. The native side keeps one reference
+                // for each call, so each call needs its own instance that releases it.
+                callback.Invoke(new RTCStatsReport(ptrReport));
+                callback.Dispose();
+            }, null);
         }
 
         [AOT.MonoPInvokeCallback(typeof(DelegateTransformedFrame))]

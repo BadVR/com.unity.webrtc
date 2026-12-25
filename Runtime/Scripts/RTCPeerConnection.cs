@@ -1130,9 +1130,7 @@ namespace Unity.WebRTC
 
         RTCStatsReportAsyncOperation GetStats(RTCStatsCollectorCallback callback)
         {
-            IntPtr ptr = callback.DangerousGetHandle();
-            if (!dictCollectStatsCallback.ContainsKey(ptr))
-                dictCollectStatsCallback.Add(ptr, callback);
+            pendingCalls.Add(callback);
             return new RTCStatsReportAsyncOperation(callback);
         }
 
@@ -1251,40 +1249,29 @@ namespace Unity.WebRTC
             }
         }
 
-        Dictionary<IntPtr, SetSessionDescriptionObserver> dictSetSessionDescriptionObserver =
-            new Dictionary<IntPtr, SetSessionDescriptionObserver>();
-        Dictionary<IntPtr, CreateSessionDescriptionObserver> dictCreateSessionDescriptionObserver =
-            new Dictionary<IntPtr, CreateSessionDescriptionObserver>();
+        // Asynchronous calls that wait for their result, in the order in which they were made.
+        // A call is identified by the address of its native observer. That observer is freed as soon as it has reported
+        // the result, but the result still has to wait for the main thread. Another call can get the same address in the
+        // meantime, so several entries can have the same address. The oldest one is always the one that has reported.
+        readonly List<System.Runtime.InteropServices.SafeHandle> pendingCalls =
+            new List<System.Runtime.InteropServices.SafeHandle>();
 
-        internal T FindObserver<T>(IntPtr ptr) where T : class
+        internal T TakePendingCall<T>(IntPtr ptr) where T : System.Runtime.InteropServices.SafeHandle
         {
-            if (typeof(T) == typeof(SetSessionDescriptionObserver))
+            for (int i = 0; i < pendingCalls.Count; i++)
             {
-                if (dictSetSessionDescriptionObserver.TryGetValue(ptr, out var value))
-                    return value as T;
-            }
-            else if (typeof(T) == typeof(CreateSessionDescriptionObserver))
-            {
-                if (dictCreateSessionDescriptionObserver.TryGetValue(ptr, out var value))
-                    return value as T;
+                if (pendingCalls[i] is T call && call.DangerousGetHandle() == ptr)
+                {
+                    pendingCalls.RemoveAt(i);
+                    return call;
+                }
             }
             return null;
         }
 
-        internal void RemoveObserver<T>(T observer) where T : System.Runtime.InteropServices.SafeHandle
-        {
-            if (typeof(T) == typeof(SetSessionDescriptionObserver))
-                dictSetSessionDescriptionObserver.Remove(observer.DangerousGetHandle());
-            if (typeof(T) == typeof(CreateSessionDescriptionObserver))
-                dictCreateSessionDescriptionObserver.Remove(observer.DangerousGetHandle());
-
-        }
-
         RTCSessionDescriptionAsyncOperation CreateDescription(CreateSessionDescriptionObserver observer)
         {
-            IntPtr ptr = observer.DangerousGetHandle();
-            if (!dictCreateSessionDescriptionObserver.ContainsKey(ptr))
-                dictCreateSessionDescriptionObserver.Add(ptr, observer);
+            pendingCalls.Add(observer);
             return new RTCSessionDescriptionAsyncOperation(observer);
         }
 
@@ -1294,33 +1281,8 @@ namespace Unity.WebRTC
             if (error.errorType != RTCErrorType.None)
                 throw new RTCErrorException(ref error);
 
-            IntPtr ptr = observer.DangerousGetHandle();
-            if (!dictSetSessionDescriptionObserver.ContainsKey(ptr))
-                dictSetSessionDescriptionObserver.Add(ptr, observer);
+            pendingCalls.Add(observer);
             return new RTCSetSessionDescriptionAsyncOperation(observer);
-        }
-
-        Dictionary<IntPtr, RTCStatsCollectorCallback> dictCollectStatsCallback = new Dictionary<IntPtr, RTCStatsCollectorCallback>();
-
-        internal RTCStatsCollectorCallback FindCollectStatsCallback(IntPtr ptr)
-        {
-            if (ptr == IntPtr.Zero)
-                throw new ArgumentException("The argument is IntPtr.Zero.", "ptr");
-            if (dictCollectStatsCallback.TryGetValue(ptr, out var callback))
-                return callback;
-            return null;
-        }
-
-        internal void RemoveCollectStatsCallback(RTCStatsCollectorCallback callback)
-        {
-            if (callback == null)
-                throw new ArgumentNullException("callback");
-            dictCollectStatsCallback.Remove(callback.DangerousGetHandle());
-        }
-
-        internal void RemoveObserver(SetSessionDescriptionObserver observer)
-        {
-            dictSetSessionDescriptionObserver.Remove(observer.DangerousGetHandle());
         }
 
         static SetSessionDescriptionObserver PeerConnectionSetLocalDescription(

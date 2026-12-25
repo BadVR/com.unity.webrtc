@@ -1201,6 +1201,27 @@ namespace Unity.WebRTC.RuntimeTest
             Object.DestroyImmediate(obj);
         }
 
+        [UnityTest]
+        [Timeout(20000)]
+        public IEnumerator AllCallsMadeInOneFrameComplete()
+        {
+            using (var peer = new RTCPeerConnection())
+            {
+                peer.AddTransceiver(TrackKind.Audio);
+                var operations = new List<AsyncOperationBase>();
+                for (int i = 0; i < 100; i++)
+                {
+                    operations.Add(peer.GetStats());
+                    operations.Add(peer.CreateOffer());
+                    // The native side reports the results now, so later calls can get the address of earlier ones.
+                    System.Threading.Thread.Sleep(1);
+                }
+
+                yield return new WaitUntilWithTimeout(() => operations.All(operation => operation.IsDone), 5000);
+                Assert.That(operations.Count(operation => !operation.IsDone), Is.Zero);
+            }
+        }
+
         private IEnumerator SignalingOffer(RTCPeerConnection @from, RTCPeerConnection to)
         {
             var op1 = @from.CreateOffer();
