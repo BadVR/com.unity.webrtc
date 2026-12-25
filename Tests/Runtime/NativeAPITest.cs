@@ -119,7 +119,7 @@ namespace Unity.WebRTC.RuntimeTest
 
         [Test]
         [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddAndRemoveVideoTrack()
         {
             const int width = 1280;
@@ -135,7 +135,7 @@ namespace Unity.WebRTC.RuntimeTest
 
         [Test]
         [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddAndRemoveVideoTrackToPeerConnection()
         {
             var peer = NativeMethods.ContextCreatePeerConnection(context);
@@ -162,7 +162,7 @@ namespace Unity.WebRTC.RuntimeTest
 
         [Test]
         [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void SenderGetParameter()
         {
             var peer = NativeMethods.ContextCreatePeerConnection(context);
@@ -192,7 +192,7 @@ namespace Unity.WebRTC.RuntimeTest
         [Test]
         [UnityPlatform(exclude = new[] { RuntimePlatform.IPhonePlayer })]
         [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddAndRemoveVideoTrackToMediaStream()
         {
             var stream = NativeMethods.ContextCreateMediaStream(context, "MediaStream");
@@ -286,7 +286,7 @@ namespace Unity.WebRTC.RuntimeTest
 
         [Test]
         [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public void AddAndRemoveVideoRendererToVideoTrack()
         {
             const int width = 1280;
@@ -337,7 +337,7 @@ namespace Unity.WebRTC.RuntimeTest
 
         [UnityTest, LongRunning]
         [ConditionalIgnore(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public IEnumerator CallVideoUpdateMethodsEncode()
         {
             var peer = NativeMethods.ContextCreatePeerConnection(context);
@@ -357,15 +357,12 @@ namespace Unity.WebRTC.RuntimeTest
             var batchUpdateEvent = NativeMethods.GetBatchUpdateEventFunc(context);
             int batchUpdateEventID = NativeMethods.GetBatchUpdateEventID();
             Batch batch = new Batch();
-
-            int trackIndex = 0;
-            batch.data.tracks[trackIndex] = ptr;
-            batch.data.tracksCount = ++trackIndex;
+            batch.Begin();
+            batch.Add(ptr);
 
             yield return new WaitForSeconds(1.0f);
 
-            Marshal.StructureToPtr(batch.data, batch.ptr, false);
-            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.ptr);
+            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.Ptr);
             VideoUpdateMethods.Flush();
 
             yield return new WaitForSeconds(1.0f);
@@ -393,7 +390,7 @@ namespace Unity.WebRTC.RuntimeTest
         [ConditionalIgnoreMultiple(ConditionalIgnore.UnsupportedPlatformVideoDecoder,
             "VideoUpdateMethods.UpdateRendererTexture is not supported on Direct3D12.")]
         [ConditionalIgnoreMultiple(ConditionalIgnore.UnsupportedPlatformOpenGL,
-            "Not support VideoStreamTrack for OpenGL")]
+            "Not support VideoStreamTrack for OpenGL or without a graphics device")]
         public IEnumerator CallVideoUpdateMethodsUpdateRenderer()
         {
             if (ConditionalIgnore.IsUnstableOnGraphicsDevice(Application.platform, SystemInfo.graphicsDeviceName))
@@ -417,15 +414,12 @@ namespace Unity.WebRTC.RuntimeTest
             int batchUpdateEventID = NativeMethods.GetBatchUpdateEventID();
             var updateTextureEvent = NativeMethods.GetUpdateTextureFunc(context);
             Batch batch = new Batch();
-
-            int trackIndex = 0;
-            batch.data.tracks[trackIndex] = ptr;
-            batch.data.tracksCount = ++trackIndex;
+            batch.Begin();
+            batch.Add(ptr);
 
             yield return new WaitForSeconds(1.0f);
 
-            Marshal.StructureToPtr(batch.data, batch.ptr, false);
-            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.ptr);
+            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.Ptr);
 
             // this method is not supported on Direct3D12
             VideoUpdateMethods.UpdateRendererTexture(updateTextureEvent, receiveTexture, rendererId);
