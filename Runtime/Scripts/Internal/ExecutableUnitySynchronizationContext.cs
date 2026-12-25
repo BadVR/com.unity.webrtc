@@ -18,8 +18,11 @@ namespace Unity.WebRTC
     {
         const int k_AwqInitialCapacity = 20;
 
+        static readonly SendOrPostCallback s_Callback = SendOrPostCallback;
         static SynchronizationContext s_MainThreadContext;
 
+        // Posted again every frame, so it is created once.
+        readonly CallbackObject m_ExecuteCallback;
         readonly List<WorkRequest> m_AsyncWorkQueue;
         readonly List<WorkRequest> m_CurrentFrameWork = new List<WorkRequest>(k_AwqInitialCapacity);
         readonly int m_MainThreadID;
@@ -40,9 +43,10 @@ namespace Unity.WebRTC
             // Set the thread ID to the current thread sync context.  It is assumed to be the main thread sync context.
             m_MainThreadID = Thread.CurrentThread.ManagedThreadId;
             m_AsyncWorkQueue = new List<WorkRequest>();
+            m_ExecuteCallback = new CallbackObject(ExecuteAndAppendNextExecute);
 
             // Queue up and Execute work request with the synchronization context.
-            s_MainThreadContext.Post(SendOrPostCallback, new CallbackObject(ExecuteAndAppendNextExecute));
+            s_MainThreadContext.Post(s_Callback, m_ExecuteCallback);
         }
 
         ExecutableUnitySynchronizationContext(List<WorkRequest> queue, int mainThreadID)
@@ -191,7 +195,7 @@ namespace Unity.WebRTC
             // UnitySynchronizationContext works by performing work in batches so as not to stall the main thread
             // forever. Therefore it is safe to re-add ourselves to the delayed work queue. This is how we hook into
             // the main thread delayed tasks.
-            s_MainThreadContext.Post(SendOrPostCallback, new CallbackObject(ExecuteAndAppendNextExecute));
+            s_MainThreadContext.Post(s_Callback, m_ExecuteCallback);
         }
 
         class CallbackObject
