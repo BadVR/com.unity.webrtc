@@ -771,6 +771,7 @@ namespace Unity.WebRTC
         /// </summary>
         /// <remarks>
         ///    `Update` method updates the texture data for all video tracks at the end of each frame.
+        ///    When Unity runs in batch mode, it updates the texture data once per frame after `Update` instead.
         /// </remarks>
         /// <returns>`IEnumerator` to facilitate coroutine execution.</returns>
         /// <example>
@@ -780,17 +781,25 @@ namespace Unity.WebRTC
         /// </example>
         public static IEnumerator Update()
         {
-            var instruction = new WaitForEndOfFrame();
+            // WaitForEndOfFrame is never resumed when Unity runs with -batchmode,
+            // so wait for the next frame there instead.
+            var instruction = Application.isBatchMode ? null : new WaitForEndOfFrame();
 
             while (true)
             {
                 // Wait until all frame rendering is done
                 yield return instruction;
+
+                // The context is disposed before an assembly reload and when the application quits, while this
+                // coroutine may still be running.
+                var context = Context;
+                if (context == null)
+                    continue;
                 {
                     var tempTextureActive = RenderTexture.active;
                     RenderTexture.active = null;
 
-                    var batch = Context.batch;
+                    var batch = context.batch;
                     batch.Begin();
 
                     // Enumerate the dictionary itself: its Values property copies every value to a new list.
@@ -903,6 +912,9 @@ namespace Unity.WebRTC
         /// <param name="nSecTimeout">The timeout value specified in nanoseconds.</param>
         public static void SetGraphicsSyncTimeout(uint nSecTimeout)
         {
+            // There is no graphics device to configure when Unity runs with -nographics.
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
+                return;
             NativeMethods.SetGraphicsSyncTimeout(nSecTimeout);
         }
 
