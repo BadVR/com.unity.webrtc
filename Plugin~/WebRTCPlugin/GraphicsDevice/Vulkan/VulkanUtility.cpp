@@ -396,6 +396,12 @@ namespace webrtc
             }
             barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
             break;
+
+        case VK_IMAGE_LAYOUT_GENERAL:
+            // Image will be read by the CPU
+            // Make sure any writes to the image reach host memory
+            barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            break;
         default:
             // Other source layouts aren't handled (yet)
             break;
