@@ -57,9 +57,13 @@ namespace webrtc
         void DestroyContext(int uid);
         void SetCurContext(Context*);
         bool Exists(Context* context);
+        // Locks a context for a render event without waiting. The returned lock is empty if the context no longer
+        // exists or is being destroyed. Checking and locking are one step, so it cannot be destroyed in between.
+        std::unique_lock<std::mutex> TryLock(Context* context);
         using ContextPtr = std::unique_ptr<Context>;
         Context* curContext = nullptr;
-        std::mutex mutex;
+        // Guards the list of contexts.
+        mutable std::mutex mutex;
 
     private:
         std::map<int, ContextPtr> m_contexts;
@@ -179,6 +183,44 @@ namespace webrtc
         rtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> m_peerConnectionFactory;
         rtc::scoped_refptr<DummyAudioDevice> m_audioDevice;
         std::vector<rtc::scoped_refptr<const webrtc::RTCStatsReport>> m_listStatsReport;
+
+        // Stores an entry in one of the tables below.
+        template<typename Table>
+        void Insert(Table& table, const typename Table::key_type& key, typename Table::mapped_type value)
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_mutexTables);
+                std::swap(table[key], value);
+            }
+            // The entry that was replaced, if any, is destroyed when value goes out of scope.
+        }
+        // Takes an entry out of one of the tables below, so that the caller destroys it. Returns nullptr if there is
+        // no such entry.
+        template<typename Table>
+        typename Table::mapped_type Extract(Table& table, const typename Table::key_type& key)
+        {
+            std::lock_guard<std::mutex> lock(m_mutexTables);
+            auto it = table.find(key);
+            if (it == table.end())
+                return nullptr;
+            typename Table::mapped_type value = std::move(it->second);
+            table.erase(it);
+            return value;
+        }
+        template<typename Table>
+        void Clear(Table& table)
+        {
+            Table removed;
+            std::lock_guard<std::mutex> lock(m_mutexTables);
+            removed.swap(table);
+            // The lock is released before the entries are destroyed.
+        }
+
+        // Guards the tables below. The main thread, the finalizer thread of the managed runtime, the signaling thread
+        // (OnDataChannel) and the render thread (GetVideoRenderer) use them at the same time.
+        // Never destroy an entry while holding the lock. Destructors wait for the signaling thread, which may in turn
+        // wait for the lock.
+        std::mutex m_mutexTables;
         std::map<const PeerConnectionObject*, std::unique_ptr<PeerConnectionObject>> m_mapClients;
         std::map<const webrtc::MediaStreamInterface*, std::unique_ptr<MediaStreamObserver>> m_mapMediaStreamObserver;
         std::map<const DataChannelInterface*, std::unique_ptr<DataChannelObject>> m_mapDataChannels;

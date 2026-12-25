@@ -152,6 +152,8 @@ namespace webrtc
         const SdpVideoFormat& format, absl::optional<std::string> scalability_mode) const
     {
         VideoEncoderFactory* factory = FindCodecFactory(factories_, format);
+        if (!factory)
+            return CodecSupport();
         RTC_DCHECK(format.IsCodecInList(factory->GetSupportedFormats()));
         return factory->QueryCodecSupport(format, scalability_mode);
     }
@@ -160,9 +162,12 @@ namespace webrtc
     UnityVideoEncoderFactory::CreateVideoEncoder(const webrtc::SdpVideoFormat& format)
     {
         VideoEncoderFactory* factory = FindCodecFactory(factories_, format);
-        auto encoder = factory->CreateVideoEncoder(format);
+        auto encoder = factory ? factory->CreateVideoEncoder(format) : nullptr;
         if (!encoder)
+        {
+            RTC_LOG(LS_ERROR) << "Failed to create an encoder for " << format.ToString();
             return nullptr;
+        }
 
         // Keep the readback guard active even when Unity profiling is unavailable.
         return std::make_unique<UnityVideoEncoder>(std::move(encoder), profiler_);

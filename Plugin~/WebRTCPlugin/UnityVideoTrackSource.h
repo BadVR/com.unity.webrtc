@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <mutex>
 
 #include <absl/types/optional.h>
@@ -81,7 +82,8 @@ namespace webrtc
         std::unique_ptr<rtc::TaskQueue> taskQueue_;
         std::unique_ptr<VideoFrameScheduler> scheduler_;
         rtc::scoped_refptr<unity::webrtc::VideoFrame> frame_;
-        bool syncApplicationFramerate_;
+        // Set by the main thread, read by the render thread.
+        std::atomic<bool> syncApplicationFramerate_;
     };
 
 } // end namespace webrtc
