@@ -315,19 +315,23 @@ namespace webrtc
             return false;
         }
 
-        // Transition the src texture layout.
-        VkResult result = VulkanUtility::DoImageLayoutTransition(
-            commandBuffer,
-            unityVulkanImage->image,
-            unityVulkanImage->format,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_PIPELINE_STAGE_TRANSFER_BIT);
-        if (result != VK_SUCCESS)
+        VkResult result;
+        if (!m_unityVulkan)
         {
-            RTC_LOG(LS_ERROR) << "DoImageLayoutTransition failed. result:" << result;
-            return false;
+            // Only used for unit tests. In Unity, AccessTexture has already moved the src texture to this layout.
+            result = VulkanUtility::DoImageLayoutTransition(
+                commandBuffer,
+                unityVulkanImage->image,
+                unityVulkanImage->format,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+            if (result != VK_SUCCESS)
+            {
+                RTC_LOG(LS_ERROR) << "DoImageLayoutTransition failed. result:" << result;
+                return false;
+            }
         }
 
         // Transition the dst texture layout.
@@ -364,6 +368,25 @@ namespace webrtc
             }
         }
 
+        // ConvertRGBToI420 maps linear images. Waiting for the GPU does not make its writes visible to the CPU, and the
+        // CPU may only read an image in the general layout.
+        if (destTexture->GetUnityVulkanImage()->tiling == VK_IMAGE_TILING_LINEAR)
+        {
+            result = VulkanUtility::DoImageLayoutTransition(
+                commandBuffer,
+                destTexture->GetImage(),
+                destTexture->GetTextureFormat(),
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_IMAGE_LAYOUT_GENERAL,
+                VK_PIPELINE_STAGE_HOST_BIT);
+            if (result != VK_SUCCESS)
+            {
+                RTC_LOG(LS_ERROR) << "DoImageLayoutTransition failed. result:" << result;
+                return false;
+            }
+        }
+
         destTexture->currentFrameNumber = m_LastState.currentFrameNumber;
         SubmitCommandBuffer();
         return true;
@@ -382,6 +405,20 @@ namespace webrtc
         if (vkMapMemory(m_Instance.device, textureImageMemory, 0, VK_WHOLE_SIZE, 0, &data) != VK_SUCCESS)
         {
             RTC_LOG(LS_INFO) << "vkMapMemory failed.";
+            return nullptr;
+        }
+
+        // VulkanTexture2D::InitStaging prefers cached memory, which need not be coherent. The CPU cache can then still
+        // hold pixels of an earlier frame.
+        VkMappedMemoryRange range = {};
+        range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+        range.memory = textureImageMemory;
+        range.offset = 0;
+        range.size = VK_WHOLE_SIZE;
+        if (vkInvalidateMappedMemoryRanges(m_Instance.device, 1, &range) != VK_SUCCESS)
+        {
+            RTC_LOG(LS_INFO) << "vkInvalidateMappedMemoryRanges failed.";
+            vkUnmapMemory(m_Instance.device, textureImageMemory);
             return nullptr;
         }
 

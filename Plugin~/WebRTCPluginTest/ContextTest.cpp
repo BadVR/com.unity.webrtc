@@ -1,5 +1,8 @@
 #include "pch.h"
 
+#include <atomic>
+#include <thread>
+
 #include <rtc_base/ref_counted_object.h>
 
 #include "Context.h"
@@ -186,6 +189,81 @@ namespace webrtc
         track->AddOrUpdateSink(renderer, rtc::VideoSinkWants());
         track->RemoveSink(renderer);
         context->DeleteVideoRenderer(renderer);
+    }
+
+    TEST_P(ContextTest, MissingObjectsAreNull)
+    {
+        const auto renderer = context->CreateVideoRenderer(callback_videoframeresize, true);
+        const auto rendererId = renderer->GetId();
+        context->DeleteVideoRenderer(renderer);
+        EXPECT_EQ(nullptr, context->GetVideoRenderer(rendererId));
+
+        EXPECT_EQ(nullptr, context->GetObserver(nullptr));
+        EXPECT_EQ(nullptr, context->GetDataChannelObject(nullptr));
+    }
+
+    TEST_P(ContextTest, DeletePeerConnectionTwice)
+    {
+        const webrtc::PeerConnectionInterface::RTCConfiguration config;
+        const auto connection = context->CreatePeerConnection(config);
+        EXPECT_NE(nullptr, connection);
+        context->DeletePeerConnection(connection);
+        // The pointer is stale now, so it must not be used.
+        context->DeletePeerConnection(connection);
+    }
+
+    // The render thread looks renderers up while the main thread creates and deletes others.
+    TEST_P(ContextTest, GetVideoRendererWhileOthersAreDeleted)
+    {
+        const auto renderer = context->CreateVideoRenderer(callback_videoframeresize, true);
+        const auto rendererId = renderer->GetId();
+        std::vector<UnityVideoRenderer*> others;
+        for (int i = 0; i < 16; i++)
+            others.push_back(context->CreateVideoRenderer(callback_videoframeresize, true));
+
+        std::atomic<bool> done { false };
+        std::atomic<int> missing { 0 };
+        std::thread renderThread([&]() {
+            while (!done)
+            {
+                if (!context->GetVideoRenderer(rendererId))
+                    missing++;
+            }
+        });
+        // Replacing the oldest renderer rebalances the table again and again.
+        for (int i = 0; i < 20000; i++)
+        {
+            UnityVideoRenderer*& oldest = others[i % others.size()];
+            context->DeleteVideoRenderer(oldest);
+            oldest = context->CreateVideoRenderer(callback_videoframeresize, true);
+        }
+        done = true;
+        renderThread.join();
+        EXPECT_EQ(0, missing);
+        for (UnityVideoRenderer* other : others)
+            context->DeleteVideoRenderer(other);
+        context->DeleteVideoRenderer(renderer);
+    }
+
+    TEST(ContextManagerTest, TryLockFindsExistingContextsOnly)
+    {
+        constexpr int kContextId = 1234;
+        ContextManager* manager = ContextManager::GetInstance();
+        ContextDependencies dependencies;
+        dependencies.device = nullptr;
+        Context* context = manager->CreateContext(kContextId, dependencies);
+        ASSERT_NE(nullptr, context);
+        {
+            const auto lock = manager->TryLock(context);
+            EXPECT_TRUE(lock.owns_lock());
+            // A second render event does not wait.
+            EXPECT_FALSE(manager->TryLock(context).owns_lock());
+        }
+        EXPECT_TRUE(manager->TryLock(context).owns_lock());
+
+        manager->DestroyContext(kContextId);
+        EXPECT_FALSE(manager->TryLock(context).owns_lock());
+        EXPECT_FALSE(manager->TryLock(nullptr).owns_lock());
     }
 
     INSTANTIATE_TEST_SUITE_P(GfxDevice, ContextTest, testing::ValuesIn(supportedGfxDevices));

@@ -101,6 +101,8 @@ namespace webrtc
         {
             RTC_LOG(LS_ERROR) << "Failed to find suitable memory type";
             vkDestroyImage(instance.device, unityVulkanImage->image, allocator);
+            // VulkanTexture2D destroys whatever is left in unityVulkanImage.
+            unityVulkanImage->image = VK_NULL_HANDLE;
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
@@ -132,6 +134,7 @@ namespace webrtc
                               << " allocationSize: " << allocInfo.allocationSize
                               << " memoryTypeIndex: " << allocInfo.memoryTypeIndex;
             vkDestroyImage(instance.device, unityVulkanImage->image, allocator);
+            unityVulkanImage->image = VK_NULL_HANDLE;
             return result;
         }
 
@@ -395,6 +398,12 @@ namespace webrtc
                 barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
             }
             barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            break;
+
+        case VK_IMAGE_LAYOUT_GENERAL:
+            // Image will be read by the CPU
+            // Make sure any writes to the image reach host memory
+            barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
             break;
         default:
             // Other source layouts aren't handled (yet)

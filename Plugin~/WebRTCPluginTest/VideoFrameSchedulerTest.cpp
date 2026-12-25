@@ -21,6 +21,7 @@ namespace webrtc
         void PostTaskImpl(
             absl::AnyInvocable<void() &&> task, const PostTaskTraits& traits, const Location& location) override
         {
+            task_count_++;
             last_task_ = std::move(task);
             last_precision_ = absl::nullopt;
             last_delay_ = TimeDelta::Zero();
@@ -32,6 +33,7 @@ namespace webrtc
             const PostDelayedTaskTraits& traits,
             const Location& location) override
         {
+            task_count_++;
             last_task_ = std::move(task);
             last_precision_ = TaskQueueBase::DelayPrecision::kLow;
             last_delay_ = delay;
@@ -50,6 +52,8 @@ namespace webrtc
 
         bool IsTaskQueued() { return !!last_task_; }
 
+        int task_count() const { return task_count_; }
+
         TimeDelta last_delay() const
         {
             EXPECT_TRUE(last_delay_.IsFinite());
@@ -59,6 +63,7 @@ namespace webrtc
     private:
         CurrentTaskQueueSetter task_queue_setter_;
         SimulatedClock* clock_;
+        int task_count_ = 0;
         absl::AnyInvocable<void() &&> last_task_;
         TimeDelta last_delay_ = TimeDelta::MinusInfinity();
         absl::optional<TaskQueueBase::DelayPrecision> last_precision_;
@@ -134,6 +139,45 @@ namespace webrtc
         EXPECT_GT(queue.last_delay(), TimeDelta::Zero());
         EXPECT_FALSE(queue.AdvanceTimeAndRunLastTask());
         EXPECT_EQ(2, count_);
+
+        scheduler_ = nullptr;
+    }
+
+    // RTCRtpSender.SyncApplicationFramerate can be set to false before the first task has noticed the pause.
+    TEST_F(VideoFrameSchedulerTest, ResumeBeforeTaskStopsKeepsOneTask)
+    {
+        FakeTaskQueue queue(&clock_);
+        InitScheduler(queue);
+        EXPECT_EQ(1, queue.task_count());
+
+        scheduler_->Pause(true);
+        scheduler_->Pause(false);
+        EXPECT_EQ(1, queue.task_count());
+
+        EXPECT_FALSE(queue.AdvanceTimeAndRunLastTask());
+        EXPECT_EQ(1, count_);
+
+        scheduler_ = nullptr;
+    }
+
+    TEST_F(VideoFrameSchedulerTest, ZeroFramerateStopsUntilRaised)
+    {
+        FakeTaskQueue queue(&clock_);
+        InitScheduler(queue);
+
+        scheduler_->SetMaxFramerateFps(0);
+        EXPECT_TRUE(queue.AdvanceTimeAndRunLastTask());
+        EXPECT_EQ(0, count_);
+
+        // There is nothing to schedule yet.
+        scheduler_->Pause(true);
+        scheduler_->Pause(false);
+        EXPECT_FALSE(queue.IsTaskQueued());
+
+        scheduler_->SetMaxFramerateFps(kMaxFramerate);
+        EXPECT_TRUE(queue.IsTaskQueued());
+        EXPECT_FALSE(queue.AdvanceTimeAndRunLastTask());
+        EXPECT_EQ(1, count_);
 
         scheduler_ = nullptr;
     }

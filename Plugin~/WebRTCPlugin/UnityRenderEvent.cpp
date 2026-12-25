@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include <atomic>
+
 #include "Context.h"
 #include "GpuMemoryBufferPool.h"
 #include "GraphicsDevice/GraphicsDevice.h"
@@ -24,7 +26,8 @@ namespace webrtc
 {
     static IUnityInterfaces* s_UnityInterfaces = nullptr;
     static IUnityGraphics* s_Graphics = nullptr;
-    static Context* s_context = nullptr;
+    // Set by the main thread, read by the render thread. Only valid while it is locked with ContextManager::TryLock.
+    static std::atomic<Context*> s_context { nullptr };
     static std::unique_ptr<UnityProfiler> s_UnityProfiler = nullptr;
     static std::unique_ptr<ProfilerMarkerFactory> s_ProfilerMarkerFactory = nullptr;
     static std::map<const uint32_t, std::shared_ptr<UnityVideoRenderer>> s_mapVideoRenderer;
@@ -115,7 +118,7 @@ static void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType ev
         {
             s_gfxDevice->InitV();
         }
-        s_bufferPool = std::make_unique<GpuMemoryBufferPool>(s_gfxDevice.get(), s_clock.get());
+        s_bufferPool = std::make_unique<GpuMemoryBufferPool>(s_gfxDevice.get(), s_clock.get(), kLimitBufferCount);
         break;
     }
     case kUnityGfxDeviceEventShutdown:
@@ -252,11 +255,10 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
 {
     if (eventID != s_batchUpdateEventID)
         return;
-    if (!s_context)
+    Context* context = s_context;
+    if (!context)
         return;
-    if (!ContextManager::GetInstance()->Exists(s_context))
-        return;
-    std::unique_lock<std::mutex> lock(s_context->mutex, std::try_to_lock);
+    std::unique_lock<std::mutex> lock = ContextManager::GetInstance()->TryLock(context);
     if (!lock.owns_lock())
         return;
 
@@ -271,6 +273,8 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
     }
 
     IGraphicsDevice* device = Plugin::GraphicsDevice();
+    if (!device || !s_bufferPool)
+        return;
     UnityGfxRenderer gfxRenderer = device->GetGfxRenderer();
     Timestamp timestamp = s_clock->CurrentTime();
 
@@ -294,7 +298,7 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
             UnityVideoTrackSource* source = static_cast<UnityVideoTrackSource*>(trackData->source);
             // Keep the source alive through frame capture if teardown removes
             // its reference-table entry concurrently.
-            auto sourceRef = s_context->GetRefPtr(source);
+            auto sourceRef = context->GetRefPtr(source);
             if (!sourceRef)
             {
                 trackData->source = nullptr;
@@ -307,19 +311,18 @@ static void UNITY_INTERFACE_API OnBatchUpdateEvent(int eventID, void* data)
             if (!ptr)
             {
                 RTC_LOG(LS_ERROR) << "GraphicsUtility::TextureHandleToNativeGraphicsPtr returns nullptr.";
-                return;
+                continue;
             }
             unity::webrtc::Size size(trackData->width, trackData->height);
 
-            if (s_bufferPool->bufferCount() < kLimitBufferCount)
-            {
-                std::unique_ptr<const ScopedProfiler> profiler;
-                if (s_ProfilerMarkerFactory)
-                    profiler = s_ProfilerMarkerFactory->CreateScopedProfiler(*s_MarkerEncode);
+            std::unique_ptr<const ScopedProfiler> profiler;
+            if (s_ProfilerMarkerFactory)
+                profiler = s_ProfilerMarkerFactory->CreateScopedProfiler(*s_MarkerEncode);
 
-                auto frame = s_bufferPool->CreateFrame(ptr.get(), size, trackData->format, timestamp);
+            // The pool returns nullptr when all of its buffers are in use: skip this frame.
+            auto frame = s_bufferPool->CreateFrame(ptr.get(), size, trackData->format, timestamp);
+            if (frame)
                 source->OnFrameCaptured(std::move(frame));
-            }
         }
 #if 0
         else if (trackData->action == VideoStreamTrackAction::Decode)
@@ -351,11 +354,10 @@ static void UNITY_INTERFACE_API TextureUpdateCallback(int eventID, void* data)
     if (event == kUnityRenderingExtEventUpdateTextureBeginV2)
         reinterpret_cast<UnityRenderingExtTextureUpdateParamsV2*>(data)->texData = nullptr;
 
-    if (!s_context)
+    Context* context = s_context;
+    if (!context)
         return;
-    if (!ContextManager::GetInstance()->Exists(s_context))
-        return;
-    std::unique_lock<std::mutex> lock(s_context->mutex, std::try_to_lock);
+    std::unique_lock<std::mutex> lock = ContextManager::GetInstance()->TryLock(context);
     if (!lock.owns_lock())
         return;
 
@@ -363,7 +365,7 @@ static void UNITY_INTERFACE_API TextureUpdateCallback(int eventID, void* data)
     {
         auto params = reinterpret_cast<UnityRenderingExtTextureUpdateParamsV2*>(data);
 
-        auto renderer = s_context->GetVideoRenderer(params->userData);
+        auto renderer = context->GetVideoRenderer(params->userData);
         if (renderer == nullptr)
             return;
         s_mapVideoRenderer[params->userData] = renderer;
