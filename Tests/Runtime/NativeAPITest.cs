@@ -357,15 +357,12 @@ namespace Unity.WebRTC.RuntimeTest
             var batchUpdateEvent = NativeMethods.GetBatchUpdateEventFunc(context);
             int batchUpdateEventID = NativeMethods.GetBatchUpdateEventID();
             Batch batch = new Batch();
-
-            int trackIndex = 0;
-            batch.data.tracks[trackIndex] = ptr;
-            batch.data.tracksCount = ++trackIndex;
+            batch.Begin();
+            batch.Add(ptr);
 
             yield return new WaitForSeconds(1.0f);
 
-            Marshal.StructureToPtr(batch.data, batch.ptr, false);
-            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.ptr);
+            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.Ptr);
             VideoUpdateMethods.Flush();
 
             yield return new WaitForSeconds(1.0f);
@@ -417,15 +414,12 @@ namespace Unity.WebRTC.RuntimeTest
             int batchUpdateEventID = NativeMethods.GetBatchUpdateEventID();
             var updateTextureEvent = NativeMethods.GetUpdateTextureFunc(context);
             Batch batch = new Batch();
-
-            int trackIndex = 0;
-            batch.data.tracks[trackIndex] = ptr;
-            batch.data.tracksCount = ++trackIndex;
+            batch.Begin();
+            batch.Add(ptr);
 
             yield return new WaitForSeconds(1.0f);
 
-            Marshal.StructureToPtr(batch.data, batch.ptr, false);
-            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.ptr);
+            VideoUpdateMethods.BatchUpdate(batchUpdateEvent, batchUpdateEventID, batch.Ptr);
 
             // this method is not supported on Direct3D12
             VideoUpdateMethods.UpdateRendererTexture(updateTextureEvent, receiveTexture, rendererId);

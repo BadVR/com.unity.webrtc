@@ -791,24 +791,20 @@ namespace Unity.WebRTC
                     RenderTexture.active = null;
 
                     var batch = Context.batch;
-                    batch.ResizeCapacity(VideoStreamTrack.s_tracks.Count);
+                    batch.Begin();
 
-                    int trackIndex = 0;
-                    foreach (var reference in VideoStreamTrack.s_tracks.Values)
+                    // Enumerate the dictionary itself: its Values property copies every value to a new list.
+                    foreach (var pair in VideoStreamTrack.s_tracks)
                     {
-                        if (!reference.TryGetTarget(out var track))
+                        if (!pair.Value.TryGetTarget(out var track))
                             continue;
 
                         track.UpdateTexture();
                         if (track.DataPtr != IntPtr.Zero)
-                        {
-                            batch.data.tracks[trackIndex] = track.DataPtr;
-                            trackIndex++;
-                        }
+                            batch.Add(track.DataPtr);
                     }
 
-                    batch.data.tracksCount = trackIndex;
-                    if (trackIndex > 0)
+                    if (batch.Count > 0)
                         batch.Submit();
 
                     RenderTexture.active = tempTextureActive;
