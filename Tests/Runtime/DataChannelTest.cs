@@ -268,6 +268,55 @@ namespace Unity.WebRTC.RuntimeTest
             Object.DestroyImmediate(test.gameObject);
         }
 
+        // A message sent by the creating peer in OnOpen reaches the remote side before
+        // the managed wrapper of the remote channel exists. It must not be dropped.
+        [UnityTest]
+        [Timeout(10000)]
+        [UnityPlatform(exclude = new[] { RuntimePlatform.IPhonePlayer })]
+        public IEnumerator SendInOnOpenIsReceived()
+        {
+            RTCConfiguration config = default;
+            var sender = new RTCPeerConnection(ref config);
+            var receiver = new RTCPeerConnection(ref config);
+            sender.OnIceCandidate = candidate => receiver.AddIceCandidate(candidate);
+            receiver.OnIceCandidate = candidate => sender.AddIceCandidate(candidate);
+
+            const string message = "hi";
+            string received = null;
+            RTCDataChannel remoteChannel = null;
+            receiver.OnDataChannel = channel =>
+            {
+                remoteChannel = channel;
+                channel.OnMessage = bytes => received = System.Text.Encoding.UTF8.GetString(bytes);
+            };
+
+            var sendChannel = sender.CreateDataChannel("chat");
+            sendChannel.OnOpen = () => sendChannel.Send(message);
+
+            var op1 = sender.CreateOffer();
+            yield return op1;
+            var desc = op1.Desc;
+            yield return sender.SetLocalDescription(ref desc);
+            yield return receiver.SetRemoteDescription(ref desc);
+            var op2 = receiver.CreateAnswer();
+            yield return op2;
+            desc = op2.Desc;
+            yield return receiver.SetLocalDescription(ref desc);
+            yield return sender.SetRemoteDescription(ref desc);
+
+            var op3 = new WaitUntilWithTimeout(() => received != null, 5000);
+            yield return op3;
+            Assert.That(op3.IsCompleted, Is.True, "message sent in OnOpen was not received");
+            Assert.That(received, Is.EqualTo(message));
+
+            remoteChannel?.Dispose();
+            sendChannel.Dispose();
+            sender.Close();
+            receiver.Close();
+            sender.Dispose();
+            receiver.Dispose();
+        }
+
         [UnityTest]
         [Timeout(5000)]
         [UnityPlatform(exclude = new[] { RuntimePlatform.IPhonePlayer })]

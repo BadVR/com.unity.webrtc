@@ -484,6 +484,13 @@ namespace Unity.WebRTC
         [AOT.MonoPInvokeCallback(typeof(DelegateNativeOnDataChannel))]
         static void PCOnDataChannel(IntPtr ptr, IntPtr ptrChannel)
         {
+            // Register the channel's callbacks now, on the native thread, so messages the
+            // remote peer sends right after the channel opens are not dropped before the
+            // managed RTCDataChannel is created on the main thread.
+            var context = WebRTC.Context;
+            if (context != null)
+                RTCDataChannel.RegisterNativeCallbacks(context, ptrChannel);
+
             WebRTC.Sync(ptr, () =>
             {
                 if (WebRTC.Table[ptr] is RTCPeerConnection connection)
