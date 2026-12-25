@@ -97,8 +97,13 @@ namespace webrtc
     std::unique_ptr<webrtc::VideoDecoder>
     UnityVideoDecoderFactory::CreateVideoDecoder(const webrtc::SdpVideoFormat& format)
     {
-        VideoDecoderFactory* factory = FindCodecFactory(factories_, format);
-        auto decoder = factory->CreateVideoDecoder(format);
+        auto decoder = CreateVideoDecoderWithFallback(factories_, format);
+        // libwebrtc copes with a missing decoder, but the profiling wrapper below does not.
+        if (!decoder)
+        {
+            RTC_LOG(LS_ERROR) << "Failed to create a decoder for " << format.ToString();
+            return nullptr;
+        }
         if (!profiler_)
             return decoder;
 

@@ -134,17 +134,29 @@ namespace webrtc
         std::vector<SdpVideoFormat> supported_codecs = GetSupportedFormatsInFactories(factories_);
 
         // Set video codec order: default video codec is VP8
-        auto findIndex = [&](webrtc::SdpVideoFormat& format) -> long {
-            const std::string sortOrder[4] = { "VP8", "VP9", "H264", "AV1X" };
+        auto findIndex = [](const webrtc::SdpVideoFormat& format) -> long {
+            const std::string sortOrder[4] = { "VP8", "VP9", "H264", "AV1" };
             auto it = std::find(std::begin(sortOrder), std::end(sortOrder), format.name);
             if (it == std::end(sortOrder))
                 return LONG_MAX;
             return static_cast<long>(std::distance(std::begin(sortOrder), it));
         };
-        std::sort(
+        // Within a codec, hardware comes before software, in line with FindCodecFactory.
+        auto isInternal = [](const webrtc::SdpVideoFormat& format) -> bool {
+            auto impl = format.parameters.find(kSdpKeyNameCodecImpl);
+            return impl == format.parameters.end() || impl->second == kInternalImpl;
+        };
+        // Profiles of one implementation keep their order, which is the order of preference.
+        std::stable_sort(
             supported_codecs.begin(),
             supported_codecs.end(),
-            [&](webrtc::SdpVideoFormat& x, webrtc::SdpVideoFormat& y) -> int { return (findIndex(x) < findIndex(y)); });
+            [&](const webrtc::SdpVideoFormat& x, const webrtc::SdpVideoFormat& y) -> bool {
+                const long indexX = findIndex(x);
+                const long indexY = findIndex(y);
+                if (indexX != indexY)
+                    return indexX < indexY;
+                return !isInternal(x) && isInternal(y);
+            });
         return supported_codecs;
     }
 
@@ -152,6 +164,8 @@ namespace webrtc
         const SdpVideoFormat& format, absl::optional<std::string> scalability_mode) const
     {
         VideoEncoderFactory* factory = FindCodecFactory(factories_, format);
+        if (!factory)
+            return CodecSupport();
         RTC_DCHECK(format.IsCodecInList(factory->GetSupportedFormats()));
         return factory->QueryCodecSupport(format, scalability_mode);
     }
@@ -159,10 +173,12 @@ namespace webrtc
     std::unique_ptr<webrtc::VideoEncoder>
     UnityVideoEncoderFactory::CreateVideoEncoder(const webrtc::SdpVideoFormat& format)
     {
-        VideoEncoderFactory* factory = FindCodecFactory(factories_, format);
-        auto encoder = factory->CreateVideoEncoder(format);
+        auto encoder = CreateVideoEncoderWithFallback(factories_, format);
         if (!encoder)
+        {
+            RTC_LOG(LS_ERROR) << "Failed to create an encoder for " << format.ToString();
             return nullptr;
+        }
 
         // Keep the readback guard active even when Unity profiling is unavailable.
         return std::make_unique<UnityVideoEncoder>(std::move(encoder), profiler_);
