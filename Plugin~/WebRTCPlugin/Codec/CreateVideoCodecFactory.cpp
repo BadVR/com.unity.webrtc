@@ -1,5 +1,7 @@
 #include "pch.h"
 
+#include <api/video_codecs/video_decoder_software_fallback_wrapper.h>
+#include <api/video_codecs/video_encoder_software_fallback_wrapper.h>
 #include <media/engine/internal_decoder_factory.h>
 #include <media/engine/internal_encoder_factory.h>
 
@@ -104,6 +106,38 @@ namespace webrtc
 #endif
         }
         return nullptr;
+    }
+
+    std::unique_ptr<VideoEncoder> CreateVideoEncoderWithFallback(
+        const std::map<std::string, std::unique_ptr<VideoEncoderFactory>>& factories,
+        const webrtc::SdpVideoFormat& format)
+    {
+        VideoEncoderFactory* factory = FindCodecFactory(factories, format);
+        std::unique_ptr<VideoEncoder> encoder = factory ? factory->CreateVideoEncoder(format) : nullptr;
+
+        VideoEncoderFactory* internal = FindInternalCodecFactory(factories, format);
+        if (!internal || internal == factory)
+            return encoder;
+        std::unique_ptr<VideoEncoder> fallback = internal->CreateVideoEncoder(format);
+        if (!encoder || !fallback)
+            return encoder ? std::move(encoder) : std::move(fallback);
+        return CreateVideoEncoderSoftwareFallbackWrapper(std::move(fallback), std::move(encoder));
+    }
+
+    std::unique_ptr<VideoDecoder> CreateVideoDecoderWithFallback(
+        const std::map<std::string, std::unique_ptr<VideoDecoderFactory>>& factories,
+        const webrtc::SdpVideoFormat& format)
+    {
+        VideoDecoderFactory* factory = FindCodecFactory(factories, format);
+        std::unique_ptr<VideoDecoder> decoder = factory ? factory->CreateVideoDecoder(format) : nullptr;
+
+        VideoDecoderFactory* internal = FindInternalCodecFactory(factories, format);
+        if (!internal || internal == factory)
+            return decoder;
+        std::unique_ptr<VideoDecoder> fallback = internal->CreateVideoDecoder(format);
+        if (!decoder || !fallback)
+            return decoder ? std::move(decoder) : std::move(fallback);
+        return CreateVideoDecoderSoftwareFallbackWrapper(std::move(fallback), std::move(decoder));
     }
 }
 }
